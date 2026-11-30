@@ -14,7 +14,8 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'http://localhost:3001',
   'http://localhost:3002',
   'http://localhost:5173',
-  // Producción (frontend y la propia API en Render)
+  // Producción (frontend en Vercel y referencias previas)
+  'https://ibro-erp-app-five.vercel.app',
   'https://g-ibro.onrender.com',
   'https://ibro-api.onrender.com',
   'https://supervision-stating-arab-bee.trycloudflare.com',
