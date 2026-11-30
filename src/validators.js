@@ -84,8 +84,8 @@ const chatSchema = z.object({
 }).passthrough();
 
 const syncDiffSchema = z.object({
-  updated: z.record(z.array(z.any())).optional(),
-  deleted: z.record(z.array(z.string())).optional()
+  updated: z.record(z.string(), z.array(z.any())).optional(),
+  deleted: z.record(z.string(), z.array(z.string())).optional()
 }).passthrough();
 
 // 2. Diccionario estricto de campos permitidos en Prisma (schema.prisma)
@@ -969,7 +969,8 @@ function validateSyncPayload(diff) {
       items.forEach((item, idx) => {
         const res = schema.safeParse(item);
         if (!res.success) {
-          const firstErr = res.error.errors[0]?.message || 'Inválido';
+          const issues = res.error?.issues || res.error?.errors || [];
+          const firstErr = issues[0]?.message || 'Inválido';
           console.warn(`[Sync Validation] Advertencia en ${name} [#${idx}]: ${firstErr}`);
         }
       });
