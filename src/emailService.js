@@ -1,5 +1,6 @@
 const nodemailer = require('nodemailer');
 const { Resend } = require('resend');
+const { isGmailConfigured, getGmailAuthConfig, sendGmailApiEmail } = require('./services/gmail.service');
 
 // Crear el transportador utilizando variables de entorno
 const getTransporter = () => {
@@ -44,69 +45,97 @@ async function sendRecoveryEmail(email, name, resetLink) {
     </div>
   `;
 
-  // 1. SMTP local / estándar
+  // 0. HTTP API: Gmail API (OAuth2 o Service Account con Domain-Wide Delegation)
+  if (isGmailConfigured()) {
+    try {
+      console.log(`[EMAIL SERVICE] Enviando correo vía Gmail API hacia "${email}"...`);
+      const res = await sendGmailApiEmail({
+        to: email,
+        subject,
+        html,
+        fromName: 'Soporte C-ERP'
+      });
+      console.log(`[EMAIL SERVICE] Correo enviado exitosamente con ${res.provider} (id: ${res.messageId}).`);
+      return { sent: true };
+    } catch (error) {
+      console.error(`[EMAIL SERVICE] Falló Gmail API enviando recuperación a ${email}:`, error.message);
+    }
+  }
+
+  // 1. SMTP (Gmail / servidor corporativo) con fallback automático si falla
   const smtpUser = process.env.SMTP_USER || '';
   const smtpPass = process.env.SMTP_PASS || '';
 
   if (smtpUser && smtpPass) {
-    console.log(`[EMAIL SERVICE] Intentando enviar correo vía SMTP desde "${smtpUser}" hacia "${email}"...`);
-    const mailOptions = {
-      from: `"Soporte C-ERP" <${smtpUser}>`,
-      to: email,
-      subject,
-      html,
-    };
-    const transporter = getTransporter();
-    await transporter.sendMail(mailOptions);
-    console.log(`[EMAIL SERVICE] Correo enviado con éxito vía SMTP hacia: ${email}`);
-    return { sent: true };
+    try {
+      console.log(`[EMAIL SERVICE] Intentando enviar correo vía SMTP desde "${smtpUser}" hacia "${email}"...`);
+      const mailOptions = {
+        from: `"Soporte C-ERP" <${smtpUser}>`,
+        to: email,
+        subject,
+        html,
+      };
+      const transporter = getTransporter();
+      await transporter.sendMail(mailOptions);
+      console.log(`[EMAIL SERVICE] Correo enviado con éxito vía SMTP hacia: ${email}`);
+      return { sent: true };
+    } catch (error) {
+      console.error(`[EMAIL SERVICE] Falló SMTP enviando recuperación a ${email}:`, error.message);
+    }
   }
 
   // 2. HTTP API: Resend (SDK)
   if (process.env.RESEND_API_KEY) {
-    console.log(`[EMAIL SERVICE] Enviando correo vía Resend SDK hacia "${email}"...`);
-    const resend = new Resend(process.env.RESEND_API_KEY);
-    const fromEmail = process.env.EMAIL_FROM || 'Soporte C-ERP <onboarding@resend.dev>';
-    
-    const { data, error } = await resend.emails.send({
-      from: fromEmail,
-      to: [email],
-      subject: subject,
-      html: html,
-    });
+    try {
+      console.log(`[EMAIL SERVICE] Enviando correo vía Resend SDK hacia "${email}"...`);
+      const resend = new Resend(process.env.RESEND_API_KEY);
+      const fromEmail = process.env.EMAIL_FROM || 'Soporte C-ERP <onboarding@resend.dev>';
 
-    if (error) {
-      console.error(`[EMAIL SERVICE] Resend SDK Error:`, error);
-      throw new Error(`Resend SDK Error: ${error.message}`);
+      const { data, error } = await resend.emails.send({
+        from: fromEmail,
+        to: [email],
+        subject: subject,
+        html: html,
+      });
+
+      if (error) {
+        throw new Error(error.message || 'Resend SDK Error');
+      }
+
+      console.log(`[EMAIL SERVICE] Correo enviado exitosamente con Resend:`, data);
+      return { sent: true };
+    } catch (error) {
+      console.error(`[EMAIL SERVICE] Falló Resend enviando recuperación a ${email}:`, error.message);
     }
-
-    console.log(`[EMAIL SERVICE] Correo enviado exitosamente con Resend:`, data);
-    return { sent: true };
   }
 
   // 3. HTTP API: Brevo
   if (process.env.BREVO_API_KEY) {
-    console.log(`[EMAIL SERVICE] Enviando correo vía Brevo API hacia "${email}"...`);
-    const fromEmail = process.env.EMAIL_FROM || 'soporte-no-reply@c-erp.com';
-    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        'api-key': process.env.BREVO_API_KEY,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        sender: { name: 'Soporte C-ERP', email: fromEmail },
-        to: [{ email, name }],
-        subject,
-        htmlContent: html
-      })
-    });
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`Brevo API Error: ${response.status} - ${errText}`);
+    try {
+      console.log(`[EMAIL SERVICE] Enviando correo vía Brevo API hacia "${email}"...`);
+      const fromEmail = process.env.EMAIL_FROM || 'soporte-no-reply@c-erp.com';
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': process.env.BREVO_API_KEY,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          sender: { name: 'Soporte C-ERP', email: fromEmail },
+          to: [{ email, name }],
+          subject,
+          htmlContent: html
+        })
+      });
+      if (!response.ok) {
+        const errText = await response.text();
+        throw new Error(`Brevo API Error: ${response.status} - ${errText}`);
+      }
+      console.log(`[EMAIL SERVICE] Correo enviado exitosamente con Brevo.`);
+      return { sent: true };
+    } catch (error) {
+      console.error(`[EMAIL SERVICE] Falló Brevo enviando recuperación a ${email}:`, error.message);
     }
-    console.log(`[EMAIL SERVICE] Correo enviado exitosamente con Brevo.`);
-    return { sent: true };
   }
 
   // Seguridad: el enlace (contiene el código de restablecimiento) solo se imprime fuera de producción
@@ -119,6 +148,12 @@ async function sendRecoveryEmail(email, name, resetLink) {
 }
 
 async function verifySmtpConnection() {
+  const gmailCfg = getGmailAuthConfig();
+  if (gmailCfg) {
+    console.log(`[SMTP TEST] Usando Gmail API HTTPS (${gmailCfg.mode}${gmailCfg.senderEmail ? ` · ${gmailCfg.senderEmail}` : ''}). No requiere puertos SMTP.`);
+    return;
+  }
+
   const smtpUser = process.env.SMTP_USER || '';
   const smtpPass = process.env.SMTP_PASS || '';
 
@@ -135,16 +170,16 @@ async function verifySmtpConnection() {
   }
 
   if (process.env.RESEND_API_KEY) {
-    console.log('[SMTP TEST] Usando servicio Resend HTTP API (No requiere verificación SMTP).');
+    console.log('[SMTP TEST] Usando servicio Resend HTTP API como respaldo.');
     return;
   }
   if (process.env.BREVO_API_KEY) {
-    console.log('[SMTP TEST] Usando servicio Brevo HTTP API (No requiere verificación SMTP).');
+    console.log('[SMTP TEST] Usando servicio Brevo HTTP API como respaldo.');
     return;
   }
 
   if (!smtpUser || !smtpPass) {
-    console.warn('[SMTP TEST] SMTP credentials not set in .env. Email service will run in MOCK mode.');
+    console.warn('[SMTP TEST] No email credentials set in .env. Email service will run in MOCK mode.');
   }
 }
 
@@ -170,7 +205,24 @@ async function sendLockoutEmail(email, name, unlockLink) {
     </div>
   `;
 
-  // 1. SMTP Local
+  // 0. HTTP API: Gmail API
+  if (isGmailConfigured()) {
+    try {
+      console.log(`[EMAIL SERVICE] Enviando correo de bloqueo vía Gmail API hacia "${email}"...`);
+      const res = await sendGmailApiEmail({
+        to: email,
+        subject,
+        html,
+        fromName: 'Seguridad C-ERP'
+      });
+      console.log(`[EMAIL SERVICE] Correo de bloqueo enviado exitosamente con ${res.provider}.`);
+      return { sent: true };
+    } catch (error) {
+      console.error(`[EMAIL SERVICE] Error Gmail API enviando correo de bloqueo a ${email}:`, error.message);
+    }
+  }
+
+  // 1. SMTP (Gmail / servidor corporativo) con fallback
   const smtpUser = process.env.SMTP_USER || '';
   const smtpPass = process.env.SMTP_PASS || '';
 
@@ -187,28 +239,32 @@ async function sendLockoutEmail(email, name, unlockLink) {
       console.log(`[EMAIL SERVICE] Correo de bloqueo enviado a: ${email}`);
       return { sent: true };
     } catch (error) {
-      console.error(`[EMAIL SERVICE] Error inesperado enviando correo de bloqueo a ${email}:`, error);
+      console.error(`[EMAIL SERVICE] Error SMTP enviando correo de bloqueo a ${email}:`, error.message);
     }
   }
 
   // 2. HTTP API: Resend (SDK)
   if (process.env.RESEND_API_KEY) {
-    console.log(`[EMAIL SERVICE] Enviando correo de bloqueo vía Resend SDK hacia "${email}"...`);
-    const resend = new Resend(process.env.RESEND_API_KEY);
-    const fromEmail = process.env.EMAIL_FROM || 'Seguridad C-ERP <onboarding@resend.dev>';
-    
-    const { data, error } = await resend.emails.send({
-      from: fromEmail,
-      to: [email],
-      subject: subject,
-      html: html,
-    });
+    try {
+      console.log(`[EMAIL SERVICE] Enviando correo de bloqueo vía Resend SDK hacia "${email}"...`);
+      const resend = new Resend(process.env.RESEND_API_KEY);
+      const fromEmail = process.env.EMAIL_FROM || 'Seguridad C-ERP <onboarding@resend.dev>';
 
-    if (error) {
-      console.error(`[EMAIL SERVICE] Resend SDK Error en bloqueo:`, error);
-    } else {
-      console.log(`[EMAIL SERVICE] Correo de bloqueo enviado exitosamente con Resend:`, data);
-      return { sent: true };
+      const { data, error } = await resend.emails.send({
+        from: fromEmail,
+        to: [email],
+        subject: subject,
+        html: html,
+      });
+
+      if (error) {
+        console.error(`[EMAIL SERVICE] Resend SDK Error en bloqueo:`, error);
+      } else {
+        console.log(`[EMAIL SERVICE] Correo de bloqueo enviado exitosamente con Resend:`, data);
+        return { sent: true };
+      }
+    } catch (error) {
+      console.error(`[EMAIL SERVICE] Error Resend enviando correo de bloqueo a ${email}:`, error.message);
     }
   }
 
@@ -573,8 +629,25 @@ async function sendDailyLoginReportEmail(optsOrEmails, activeUsersArg, inactiveU
     const smtpUser = process.env.SMTP_USER || '';
     const smtpPass = process.env.SMTP_PASS || '';
 
-    try {
-      if (smtpUser && smtpPass) {
+    let delivered = false;
+    if (isGmailConfigured()) {
+      try {
+        await sendGmailApiEmail({
+          to: email,
+          subject,
+          html,
+          fromName: 'Control Gerencial IBRO'
+        });
+        console.log(`[EMAIL SERVICE] Reporte de auditoría enviado con Gmail API a: ${email}`);
+        sentCount++;
+        delivered = true;
+      } catch (e) {
+        console.error(`[EMAIL SERVICE] Error Gmail API enviando reporte de sesiones a ${email}:`, e.message);
+      }
+    }
+
+    if (!delivered && smtpUser && smtpPass) {
+      try {
         const mailOptions = {
           from: `"Control Gerencial IBRO" <${smtpUser}>`,
           to: email,
@@ -585,21 +658,32 @@ async function sendDailyLoginReportEmail(optsOrEmails, activeUsersArg, inactiveU
         await transporter.sendMail(mailOptions);
         console.log(`[EMAIL SERVICE] Reporte de auditoría de sesiones enviado exitosamente vía SMTP a: ${email}`);
         sentCount++;
-      } else if (process.env.RESEND_API_KEY) {
+        delivered = true;
+      } catch (e) {
+        console.error(`[EMAIL SERVICE] Error SMTP enviando reporte de sesiones a ${email}:`, e.message);
+      }
+    }
+
+    if (!delivered && process.env.RESEND_API_KEY) {
+      try {
         const resend = new Resend(process.env.RESEND_API_KEY);
-        await resend.emails.send({
+        const { error } = await resend.emails.send({
           from: process.env.EMAIL_FROM || 'Control Gerencial <onboarding@resend.dev>',
           to: [email],
           subject: subject,
           html: html,
         });
+        if (error) throw new Error(error.message || 'Resend error');
         console.log(`[EMAIL SERVICE] Reporte de auditoría enviado con Resend a: ${email}`);
         sentCount++;
-      } else {
-        console.log(`[EMAIL SERVICE MOCK] Reporte generado para ${email} (sin credenciales SMTP configuradas).`);
+        delivered = true;
+      } catch (e) {
+        console.error(`[EMAIL SERVICE] Error Resend enviando reporte de sesiones a ${email}:`, e.message);
       }
-    } catch (e) {
-      console.error(`[EMAIL SERVICE] Error enviando reporte de sesiones a ${email}:`, e);
+    }
+
+    if (!delivered && !process.env.RESEND_API_KEY && !(smtpUser && smtpPass)) {
+      console.log(`[EMAIL SERVICE MOCK] Reporte generado para ${email} (sin credenciales de correo configuradas).`);
     }
   }
 
@@ -920,10 +1004,11 @@ async function sendSolicitudesEmail({
 
   const smtpUser = process.env.SMTP_USER || '';
   const smtpPass = process.env.SMTP_PASS || '';
+  const hasGmailApi = isGmailConfigured();
   const hasResend = Boolean(process.env.RESEND_API_KEY);
   const hasBrevo = Boolean(process.env.BREVO_API_KEY);
 
-  if (!smtpUser && !hasResend && !hasBrevo) {
+  if (!hasGmailApi && !smtpUser && !hasResend && !hasBrevo) {
     console.warn(`[EMAIL SERVICE MOCK] Solicitudes (${solicitudes.length}) -> ${validRecipients.join(', ')} (sin credenciales de correo configuradas).`);
     return {
       success: true,
@@ -941,7 +1026,26 @@ async function sendSolicitudesEmail({
     let delivered = false;
     let lastErr = null;
 
-    if (smtpUser && smtpPass) {
+    if (hasGmailApi) {
+      try {
+        await sendGmailApiEmail({
+          to: email,
+          subject: finalSubject,
+          html,
+          fromName: 'Talento Humano G-IBRO',
+          attachments: csvBuffer
+            ? [{ filename: csvFilename, content: csvBuffer, contentType: 'text/csv; charset=utf-8' }]
+            : []
+        });
+        console.log(`[EMAIL SERVICE] Solicitudes laborales enviadas vía Gmail API a: ${email}`);
+        delivered = true;
+      } catch (err) {
+        lastErr = err;
+        console.error(`[EMAIL SERVICE] Error Gmail API enviando solicitudes a ${email}:`, err.message);
+      }
+    }
+
+    if (!delivered && smtpUser && smtpPass) {
       try {
         const transporter = getTransporter();
         const mailOptions = {

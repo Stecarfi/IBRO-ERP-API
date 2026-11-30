@@ -54,10 +54,10 @@ after(async () => {
 
 describe('CORS en producción (https://g-ibro.onrender.com -> /api/campo/movimientos/dia)', () => {
   test('parseAllowedOrigins siempre preserva https://g-ibro.onrender.com incluso si ALLOWED_ORIGINS define otros dominios', () => {
-    const list = parseAllowedOrigins('https://otro-dominio.ejemplo.com', 'https://panel.ejemplo.com');
+    const list = parseAllowedOrigins('https://wolf-bracelet-andrews-dressing.trycloudflare.com', 'https://panel.ejemplo.com');
     assert.ok(list.includes('https://g-ibro.onrender.com'));
     assert.ok(list.includes('https://ibro-api.onrender.com'));
-    assert.ok(list.includes('https://otro-dominio.ejemplo.com'));
+    assert.ok(list.includes('https://wolf-bracelet-andrews-dressing.trycloudflare.com'));
     assert.ok(list.includes('https://panel.ejemplo.com'));
 
     const checker = createOriginChecker({ allowedOrigins: list, isProduction: true });

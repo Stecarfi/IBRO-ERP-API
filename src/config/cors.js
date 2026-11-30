@@ -17,6 +17,8 @@ const DEFAULT_ALLOWED_ORIGINS = [
   // Producción (frontend y la propia API en Render)
   'https://g-ibro.onrender.com',
   'https://ibro-api.onrender.com',
+  'https://supervision-stating-arab-bee.trycloudflare.com',
+  'https://slots-crossing-msg-detroit.trycloudflare.com/', //app link
   // WebView de la app Android (Capacitor / TWA)
   'capacitor://localhost',
   'http://localhost',

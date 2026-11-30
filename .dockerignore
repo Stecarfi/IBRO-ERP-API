@@ -1,0 +1,13 @@
+node_modules
+npm-debug.log
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+temp_video_cache
+backups
+test
+contexto
+scripts
+*.md

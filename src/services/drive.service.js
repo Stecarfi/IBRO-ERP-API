@@ -1,6 +1,7 @@
 const { google } = require('googleapis');
 const fs = require('fs');
 const stream = require('stream');
+const { resolveGoogleServiceAccountCredentials } = require('../config/googleCredentials');
 
 /**
  * Servicio para gestionar archivos en Google Drive
@@ -16,15 +17,13 @@ class DriveService {
 
     init() {
         try {
-            // 1. Prioridad: Service Account via GOOGLE_CREDENTIALS_BASE64
-            if (process.env.GOOGLE_CREDENTIALS_BASE64) {
-                try {
-                    const credentialsJson = Buffer.from(process.env.GOOGLE_CREDENTIALS_BASE64, 'base64').toString('utf-8');
-                    const credentials = JSON.parse(credentialsJson);
-
+            // 1. Prioridad: Service Account (GOOGLE_SERVICE_ACCOUNT_EMAIL + GOOGLE_PRIVATE_KEY, GOOGLE_CREDENTIALS_JSON o GOOGLE_CREDENTIALS_BASE64)
+            try {
+                const credentials = resolveGoogleServiceAccountCredentials();
+                if (credentials) {
                     const auth = new google.auth.JWT({
                         email: credentials.client_email,
-                        key: credentials.private_key ? credentials.private_key.replace(/\\n/g, '\n') : credentials.private_key,
+                        key: credentials.private_key,
                         scopes: ['https://www.googleapis.com/auth/drive']
                     });
 
@@ -32,9 +31,9 @@ class DriveService {
                     this.authType = 'SERVICE_ACCOUNT';
                     console.log(`[DRIVE SERVICE] Servicio de Google Drive inicializado con Service Account: ${credentials.client_email}`);
                     return;
-                } catch (saErr) {
-                    console.error('[DRIVE SERVICE] Error procesando GOOGLE_CREDENTIALS_BASE64:', saErr.message);
                 }
+            } catch (saErr) {
+                console.error('[DRIVE SERVICE] Error procesando credenciales de Service Account:', saErr.message);
             }
 
             // 2. Opción: OAuth2 con Client ID, Secret y Refresh Token
