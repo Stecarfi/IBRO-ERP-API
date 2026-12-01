@@ -18,9 +18,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://ibro-erp-app-five.vercel.app',
   'https://g-ibro.onrender.com',
   'https://ibro-api.onrender.com',
-  'https://supervision-stating-arab-bee.trycloudflare.com',
-  'https://slots-crossing-msg-detroit.trycloudflare.com/', //app link
-  // WebView de la app Android (Capacitor / TWA)
+// WebView de la app Android (Capacitor / TWA)
   'capacitor://localhost',
   'http://localhost',
   'https://localhost',
