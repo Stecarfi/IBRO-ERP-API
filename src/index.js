@@ -42,6 +42,7 @@ const {
   pick
 } = require('./security/permissions');
 const { parseDbWindowQuery, buildTransactionalWhere } = require('./utils/dbQueryWindow');
+const { nextClienteExternoCodigo, ensureUniqueCotizacionExternaCodigo } = require('./utils/campoCodeGenerator');
 
 // Fase 0 (seguridad): campos que jamás deben viajar en broadcasts de Socket.io
 const sanitizeDiffForBroadcast = (diff) => {
@@ -3849,8 +3850,7 @@ app.post('/api/db/sync', authenticateToken, async (req, res) => {
           });
         }
         if (!client) {
-          const count = await tx.clienteExternoCampo.count();
-          const codigo = `CLEX-${String(count + 1).padStart(5, '0')}`;
+          const codigo = await nextClienteExternoCodigo(tx);
           client = await tx.clienteExternoCampo.create({
             data: {
               codigo,
@@ -4915,7 +4915,11 @@ app.post('/api/db/sync', authenticateToken, async (req, res) => {
             client = await findOrCreateClienteExterno(item, comercialId);
           }
           const total = parseFloat(item.total) || 0;
-          const codigo = item.numCotizacion || item.codigo || `EXT-COT-${String(item.id).slice(-4)}`;
+          const existingCot = await tx.cotizacionExternaCampo.findUnique({
+            where: { id: String(item.id) }
+          });
+          const rawCodigo = item.numCotizacion || item.codigo || `EXT-COT-${String(item.id).slice(-4)}`;
+          const codigo = await ensureUniqueCotizacionExternaCodigo(tx, rawCodigo, existingCot ? existingCot.id : null);
 
           const structuredItems = {
             items: item.items || [],
@@ -4967,7 +4971,7 @@ app.post('/api/db/sync', authenticateToken, async (req, res) => {
             codigo,
             clienteExternoId: client.id,
             comercialId: comercialId,
-            fecha: item.fechaIso ? safeDate(item.fechaIso) : safeDate(item.fecha),
+            fecha: (item.fechaIso ? safeDate(item.fechaIso) : safeDate(item.fecha)) || new Date(),
             validezDias: parseInt(item.vigencia) || 15,
             estado: estadoCot,
             desc: item.desc !== undefined && item.desc !== null ? parseFloat(item.desc) || 0 : 0,
@@ -5004,15 +5008,6 @@ app.post('/api/db/sync', authenticateToken, async (req, res) => {
             ]
           };
 
-          const existingCot = await tx.cotizacionExternaCampo.findFirst({
-            where: {
-              OR: [
-                { id: String(item.id) },
-                { codigo: String(codigo) }
-              ]
-            }
-          });
-
           if (existingCot) {
             await tx.cotizacionExternaCampo.update({
               where: { id: existingCot.id },
@@ -5020,7 +5015,7 @@ app.post('/api/db/sync', authenticateToken, async (req, res) => {
             });
           } else {
             await tx.cotizacionExternaCampo.create({
-              data: { id: item.id, ...data }
+              data: { id: String(item.id), ...data }
             });
           }
         }
@@ -5140,8 +5135,7 @@ app.post('/api/db/sync', authenticateToken, async (req, res) => {
 
         for (const item of diff.clientes_externos.upserted || []) {
           const comercialId = await resolveUser(item.comercialId || item.vendedorId || item.vendedor, true);
-          const count = await tx.clienteExternoCampo.count();
-          const codigo = item.codigo || `CLEX-${String(count + 1).padStart(5, '0')}`;
+          const codigo = item.codigo || await nextClienteExternoCodigo(tx);
           const cleanItem = sanitizeBackendForPrisma('clienteExternoCampo', item);
           const { id: idToUpsert, ...updateData } = cleanItem;
 

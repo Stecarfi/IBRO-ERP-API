@@ -1,4 +1,5 @@
 const prisma = require('../prisma');
+const { nextClienteExternoCodigo } = require('../utils/campoCodeGenerator');
 const jornadaService = require('../services/campo/jornada.service');
 const trackingService = require('../services/campo/tracking.service');
 const visitasService = require('../services/campo/visitas.service');
@@ -2189,10 +2190,10 @@ class CampoController {
               where: { nombre: { equals: nombreCliente, mode: 'insensitive' } }
             });
             if (!formal) {
-              const countC = await prisma.clienteExternoCampo.count();
+              const codigoCliente = await nextClienteExternoCodigo(prisma);
               formal = await prisma.clienteExternoCampo.create({
                 data: {
-                  codigo: `CLEX-${String(countC + 1).padStart(5, '0')}`,
+                  codigo: codigoCliente,
                   nombre: nombreCliente,
                   contacto: visBase.contactoAtendio || nombreCliente,
                   telefono: 'Registrado en campo',

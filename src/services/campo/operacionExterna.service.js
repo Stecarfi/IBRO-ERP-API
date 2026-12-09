@@ -1,4 +1,5 @@
 const prisma = require('../../prisma');
+const { nextClienteExternoCodigo } = require('../../utils/campoCodeGenerator');
 
 class OperacionExternaService {
   // =================================================================
@@ -360,8 +361,7 @@ class OperacionExternaService {
       throw new Error('Nombre o Razón Social y Teléfono son campos obligatorios');
     }
 
-    const count = await prisma.clienteExternoCampo.count();
-    const codigo = `CLEX-${String(count + 1).padStart(5, '0')}`;
+    const codigo = await nextClienteExternoCodigo(prisma);
 
     const nuevoCliente = await prisma.clienteExternoCampo.create({
       data: {
@@ -795,10 +795,10 @@ class OperacionExternaService {
         where: { nombre: { equals: nomBuscar, mode: 'insensitive' } }
       });
       if (!existente) {
-        const cCount = await prisma.clienteExternoCampo.count();
+        const codigo = await nextClienteExternoCodigo(prisma);
         existente = await prisma.clienteExternoCampo.create({
           data: {
-            codigo: `CLEX-${String(cCount + 1).padStart(5, '0')}`,
+            codigo,
             nombre: nomBuscar,
             contacto: vis?.contactoAtendio || nomBuscar,
             telefono: clienteTelefono || 'Registrado en campo',
@@ -822,10 +822,10 @@ class OperacionExternaService {
           where: { nombre: { equals: nomCrear, mode: 'insensitive' } }
         });
         if (!existentePorNombre) {
-          const cCount = await prisma.clienteExternoCampo.count();
+          const codigo = await nextClienteExternoCodigo(prisma);
           existentePorNombre = await prisma.clienteExternoCampo.create({
             data: {
-              codigo: `CLEX-${String(cCount + 1).padStart(5, '0')}`,
+              codigo,
               nombre: nomCrear,
               nitDoc: checkInterno?.nit || null,
               contacto: checkInterno?.contacto || nomCrear,
@@ -848,10 +848,10 @@ class OperacionExternaService {
         where: { nombre: { equals: nomBuscar, mode: 'insensitive' } }
       });
       if (!existente) {
-        const cCount = await prisma.clienteExternoCampo.count();
+        const codigo = await nextClienteExternoCodigo(prisma);
         existente = await prisma.clienteExternoCampo.create({
           data: {
-            codigo: `CLEX-${String(cCount + 1).padStart(5, '0')}`,
+            codigo,
             nombre: nomBuscar,
             contacto: nomBuscar,
             telefono: clienteTelefono || 'Registrado en campo',
