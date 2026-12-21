@@ -269,10 +269,34 @@ class TrackingService {
    * Obtiene la última posición conocida y estado de todos los colaboradores
    */
   async getUltimasUbicacionesPersonal() {
-    const { startOfDay } = getColombiaDayBounds(new Date());
+    const { startOfDay, endOfDay } = getColombiaDayBounds(new Date());
 
     const users = await prisma.user.findMany({
-      where: { isLocked: false, esComercialCampo: true, esDelegadoGerencia: false, user: { not: 'admin' }, roleId: { not: '1' } },
+      where: {
+        isLocked: false,
+        OR: [
+          {
+            esComercialCampo: true,
+            esDelegadoGerencia: false,
+            user: { notIn: ['admin', 'ADMIN'] },
+            roleId: { not: '1' }
+          },
+          {
+            esDelegadoGerencia: false,
+            user: { notIn: ['admin', 'ADMIN'] },
+            roleId: { not: '1' },
+            role: {
+              modules: { hasSome: ['comercial_campo', 'operaciones_campo'] },
+              NOT: { modules: { hasSome: ['control_gerencial', 'admin'] } }
+            }
+          },
+          {
+            jornadas: {
+              some: { horaInicio: { gte: startOfDay, lte: endOfDay } }
+            }
+          }
+        ]
+      },
       select: {
         id: true,
         user: true,
@@ -322,6 +346,7 @@ class TrackingService {
     return users.map(u => {
       const jornadaActiva = (u.jornadas || []).find(j =>
         ['Iniciada', 'En Pausa', 'En Ruta', 'Activa'].includes(j.estado) &&
+        !j.horaFin &&
         new Date(j.horaInicio) >= startOfDay
       ) || null;
       const ultimaJornada = (u.jornadas || [])[0] || null;

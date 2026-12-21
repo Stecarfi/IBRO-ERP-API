@@ -251,12 +251,15 @@ class CampoController {
         return res.status(400).json(result);
       }
 
+      const parsedLat = parsed.lat !== null && parsed.lat !== undefined ? parseFloat(parsed.lat) : NaN;
+      const parsedLng = parsed.lng !== null && parsed.lng !== undefined ? parseFloat(parsed.lng) : NaN;
+      const hasValidCoords = Number.isFinite(parsedLat) && Number.isFinite(parsedLng) && (parsedLat !== 0 || parsedLng !== 0);
+
       await prisma.user.update({
         where: { id: req.user.id },
         data: {
           isOnline: true,
-          lat: parseFloat(parsed.lat),
-          lng: parseFloat(parsed.lng),
+          ...(hasValidCoords ? { lat: parsedLat, lng: parsedLng } : {}),
           lastLocationUpdate: Date.now()
         }
       });
@@ -1049,13 +1052,48 @@ class CampoController {
     }
   }
 
-  getFiltroOperadoresCampo() {
+  getFiltroOperadoresCampo(options = {}) {
+    const { hoyRange = null, actividadRange = null } = options || {};
+    const orClauses = [
+      {
+        esComercialCampo: true,
+        esDelegadoGerencia: false,
+        roleId: { not: '1' },
+        user: { notIn: ['admin', 'ADMIN'] }
+      },
+      {
+        esDelegadoGerencia: false,
+        roleId: { not: '1' },
+        user: { notIn: ['admin', 'ADMIN'] },
+        role: {
+          modules: { hasSome: ['comercial_campo', 'operaciones_campo'] },
+          NOT: { modules: { hasSome: ['control_gerencial', 'admin'] } }
+        }
+      }
+    ];
+
+    if (hoyRange && hoyRange.gte && hoyRange.lte) {
+      orClauses.push(
+        { jornadas: { some: { horaInicio: hoyRange } } },
+        { visitasCampo: { some: { checkInHora: hoyRange } } }
+      );
+    }
+
+    if (actividadRange === 'ALL') {
+      orClauses.push(
+        { jornadas: { some: {} } },
+        { visitasCampo: { some: { checkInHora: { not: null } } } }
+      );
+    } else if (actividadRange && typeof actividadRange === 'object') {
+      orClauses.push(
+        { jornadas: { some: { horaInicio: actividadRange } } },
+        { visitasCampo: { some: { checkInHora: actividadRange } } }
+      );
+    }
+
     return {
       isLocked: false,
-      esComercialCampo: true,
-      esDelegadoGerencia: false,
-      roleId: { not: '1' },
-      user: { notIn: ['admin', 'ADMIN'] }
+      OR: orClauses
     };
   }
 
@@ -1083,7 +1121,7 @@ class CampoController {
       });
 
       const comerciales = await prisma.user.findMany({
-        where: this.getFiltroOperadoresCampo(),
+        where: this.getFiltroOperadoresCampo({ hoyRange: { gte: startOfDay, lte: endOfDay } }),
         select: {
           id: true,
           nombre: true,
@@ -1106,6 +1144,7 @@ class CampoController {
           role: { select: { id: true, name: true } },
           jornadas: {
             where: {
+              horaFin: null,
               estado: { in: ['Iniciada', 'En Pausa', 'En Ruta', 'Activa'] },
               horaInicio: { gte: startOfDay, lte: endOfDay }
             },
@@ -1139,8 +1178,8 @@ class CampoController {
         const tieneJornadaActivaHoy = Boolean(c.jornadas && c.jornadas.length > 0);
         const jActiva = tieneJornadaActivaHoy ? c.jornadas[0] : null;
 
-        // Trazabilidad real de conexión desde la secuencia de login / auditoría
-        const isOnlineReal = Boolean(pres?.isOnline || (pres?.estadoPresencia === 'EN_LINEA'));
+        // Trazabilidad real de conexión desde la secuencia de login / auditoría o turno activo
+        const isOnlineReal = Boolean(pres?.isOnline || (pres?.estadoPresencia === 'EN_LINEA') || tieneJornadaActivaHoy || c.isOnline);
         const primerIngreso = pres?.primerIngreso || (jActiva ? jActiva.horaInicio : null);
         const ultimoAccesoHoy = pres?.ultimoAccesoHoy || null;
 
@@ -2710,9 +2749,9 @@ class CampoController {
         presenciaMap.set(String(p.id), p);
       });
 
-      // 1. Obtener únicamente los operadores en campo (nunca Delegados de Gerencia ni Administradores)
+      // 1. Obtener operadores en campo (incluye cualquier usuario con turno/visita hoy)
       const comerciales = await prisma.user.findMany({
-        where: this.getFiltroOperadoresCampo(),
+        where: this.getFiltroOperadoresCampo({ hoyRange: { gte: startOfDay, lte: endOfDay } }),
         select: {
           id: true,
           nombre: true,
@@ -2757,13 +2796,13 @@ class CampoController {
         ? `${delegadoSupervisor.nombre} ${delegadoSupervisor.apellido || ''}`.trim() + (delegadoSupervisor.cargo ? ` (${delegadoSupervisor.cargo})` : ' (Delegado de Gerencia)')
         : 'Delegación General de Gerencia';
 
-      // 2. Todas las jornadas de HOY (estrictamente dentro de la fecha de hoy)
+      // 2. Todas las jornadas de HOY (estrictamente dentro de la fecha de hoy, orden cronológico)
       const todasJornadasHoy = await prisma.jornadaLaboral.findMany({
         where: {
           usuarioId: { in: comercialesIds },
           horaInicio: { gte: startOfDay, lte: endOfDay }
         },
-        orderBy: { id: 'desc' }
+        orderBy: { horaInicio: 'desc' }
       });
 
       const jornadasActivasPorUsuario = new Map();
@@ -2773,7 +2812,7 @@ class CampoController {
         if (!ultimaJornadaPorUsuario.has(uId)) {
           ultimaJornadaPorUsuario.set(uId, j);
         }
-        if (['Iniciada', 'En Pausa', 'En Ruta', 'Activa'].includes(j.estado) && !jornadasActivasPorUsuario.has(uId)) {
+        if (['Iniciada', 'En Pausa', 'En Ruta', 'Activa'].includes(j.estado) && !j.horaFin && !jornadasActivasPorUsuario.has(uId)) {
           jornadasActivasPorUsuario.set(uId, j);
         }
       });
@@ -2833,7 +2872,7 @@ class CampoController {
         const vEnCurso = visitasEnCursoPorUsuario.get(cKey) || visitasEnCursoPorUsuario.get(c.id);
         const pingGps = pingPorUsuario.get(cKey) || pingPorUsuario.get(c.id);
 
-        const isOnlineReal = Boolean(pres?.isOnline || (pres?.estadoPresencia === 'EN_LINEA'));
+        const isOnlineReal = Boolean(pres?.isOnline || (pres?.estadoPresencia === 'EN_LINEA') || jActiva || c.isOnline);
         const primerIngreso = pres?.primerIngreso || (jActiva ? jActiva.horaInicio : null);
         const ultimoAccesoHoy = pres?.ultimoAccesoHoy || null;
 
@@ -3625,9 +3664,12 @@ class CampoController {
         if (fechaHasta) fin = new Date(`${String(fechaHasta).split('T')[0]}T23:59:59.999-05:00`);
       }
 
-      // 0. Obtener lista oficial de operadores de campo
+      // 0. Obtener lista oficial de operadores de campo (incluyendo quienes tienen turno o visitas en el período)
       const usuariosCampo = await prisma.user.findMany({
-        where: this.getFiltroOperadoresCampo(),
+        where: this.getFiltroOperadoresCampo({
+          hoyRange: { gte: startOfToday, lte: endOfToday },
+          actividadRange: modoPeriodo === 'todos' ? 'ALL' : { gte: inicio, lte: fin }
+        }),
         select: {
           id: true,
           nombre: true,
@@ -4235,7 +4277,8 @@ class CampoController {
       const estadoAsesores = usuariosCampo
         .filter(u => !targetUserId || u.id === targetUserId)
         .map(u => {
-          const jHoy = jornadasHoy.find(j => j.usuarioId === u.id);
+          const jHoy = jornadasHoy.find(j => j.usuarioId === u.id && ['Iniciada', 'En Ruta', 'Activa', 'En Pausa'].includes(j.estado) && !j.horaFin)
+            || jornadasHoy.find(j => j.usuarioId === u.id);
           const uJornadas = jornadas.filter(j => j.usuarioId === u.id);
           const ultJ = uJornadas[0] || jHoy || null;
           const uVisitas = visitas.filter(v => v.usuarioId === u.id);
@@ -5096,9 +5139,10 @@ class CampoController {
       const { fecha, usuarioId, busqueda } = req.query;
       const esDel = this.esDelegado(req.user);
 
-      // 1. Obtener lista estricta de usuarios que tienen el rol de Operador en Campo (excluir Delegados de Gerencia)
+      // 1. Obtener lista de usuarios operadores en campo (incluye usuarios con turno o visitas hoy)
+      const { startOfDay: hoyIniPanel, endOfDay: hoyFinPanel } = getColombiaDayBounds(new Date());
       const whereUsers = {
-        ...this.getFiltroOperadoresCampo()
+        ...this.getFiltroOperadoresCampo({ hoyRange: { gte: hoyIniPanel, lte: hoyFinPanel } })
       };
 
       if (!esDel && req.user?.id) {
@@ -5602,9 +5646,13 @@ class CampoController {
         fechaStr = 'TODOS';
       }
 
-      // 1. Obtener la lista estricta de Operadores en Campo (nunca Delegados de Gerencia ni Administradores)
+      // 1. Obtener lista de Operadores en Campo (incluyendo usuarios con turno hoy o actividad en el período)
+      const { startOfDay: startOfToday, endOfDay: endOfToday } = getColombiaDayBounds(ahora);
       const usuariosCampo = await prisma.user.findMany({
-        where: this.getFiltroOperadoresCampo(),
+        where: this.getFiltroOperadoresCampo({
+          hoyRange: { gte: startOfToday, lte: endOfToday },
+          actividadRange: modoPeriodo === 'todos' ? 'ALL' : where.checkInHora
+        }),
         select: {
           id: true,
           nombre: true,
@@ -5653,7 +5701,6 @@ class CampoController {
       });
 
       // 4. Obtener datos complementarios en 2 lotes controlados (evita agotar el pool de conexiones de Prisma en Render)
-      const { startOfDay: startOfToday, endOfDay: endOfToday } = getColombiaDayBounds(ahora);
       const usuariosSet = new Set(usuariosCampoIds);
 
       const [jornadas, ultimasJornadasHist, ultimosPings, pingsHoy, rutasActividadRaw] = await Promise.all([
@@ -5778,7 +5825,10 @@ class CampoController {
 
       const jornadasPorUsuario = new Map();
       jornadas.forEach(j => {
-        if (!jornadasPorUsuario.has(j.usuarioId)) {
+        const existing = jornadasPorUsuario.get(j.usuarioId);
+        const esActiva = ['Iniciada', 'En Ruta', 'Activa', 'En Pausa'].includes(j.estado) && !j.horaFin;
+        const existingActiva = existing && ['Iniciada', 'En Ruta', 'Activa', 'En Pausa'].includes(existing.estado) && !existing.horaFin;
+        if (!existing || (esActiva && !existingActiva)) {
           jornadasPorUsuario.set(j.usuarioId, j);
         }
       });
@@ -8077,6 +8127,9 @@ class CampoController {
       const finish = (val) => {
         if (resolved) return;
         resolved = true;
+        if (statusCode >= 400) {
+          console.warn(`[invokeInternal:${handlerFn?.name || 'handler'}] HTTP ${statusCode}:`, val?.error || val);
+        }
         resolve(statusCode >= 200 && statusCode < 300 ? val : null);
       };
       const fakeReq = {
@@ -8177,26 +8230,21 @@ class CampoController {
   async getBootstrapGerencial(req, res) {
     try {
       const fecha = req.query.fecha || '';
-      const [
-        comerciales,
-        tracking,
-        panel,
-        actividades,
-        rutas,
-        visitas,
-        historialVisitas,
-        cotizaciones,
-        ventas,
-        clientes,
-        novedades
-      ] = await Promise.all([
+      // Ejecutar en 3 lotes controlados para no saturar el pool de Prisma (connection_limit=8 en Render)
+      const [comerciales, tracking, panel] = await Promise.all([
         this.invokeInternal(this.getComercialesEnCampo, req, {}),
         this.invokeInternal(this.getUltimasUbicaciones, req, {}),
-        this.invokeInternal(this.getPanelOperativo, req, {}),
+        this.invokeInternal(this.getPanelOperativo, req, {})
+      ]);
+
+      const [actividades, rutas, visitas, historialVisitas] = await Promise.all([
         this.invokeInternal(this.getActividades, req, {}),
         this.invokeInternal(this.getRutasAsignadas, req, {}),
         this.invokeInternal(this.getAgenda, req, fecha ? { fecha } : {}),
-        this.invokeInternal(this.getHistorialVisitas, req, {}),
+        this.invokeInternal(this.getHistorialVisitas, req, {})
+      ]);
+
+      const [cotizaciones, ventas, clientes, novedades] = await Promise.all([
         this.invokeInternal(this.getCotizacionesExternas, req, {}),
         this.invokeInternal(this.getVentasExternas, req, {}),
         this.invokeInternal(this.getClientesExternos, req, {}),

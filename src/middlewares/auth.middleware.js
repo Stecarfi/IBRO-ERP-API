@@ -16,7 +16,17 @@ async function getUserPermFlags(userId) {
     }
     const dbU = await prisma.user.findUnique({
         where: { id: userId },
-        select: { id: true, user: true, nombre: true, apellido: true, esDelegadoGerencia: true, esComercialCampo: true, cargo: true, roleId: true, role: { select: { id: true, name: true } } }
+        select: {
+            id: true,
+            user: true,
+            nombre: true,
+            apellido: true,
+            esDelegadoGerencia: true,
+            esComercialCampo: true,
+            cargo: true,
+            roleId: true,
+            role: { select: { id: true, name: true, modules: true, permissions: true } }
+        }
     });
     if (dbU) {
         userAuthCache.set(key, { ts: now, data: dbU });
