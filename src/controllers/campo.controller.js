@@ -1066,8 +1066,10 @@ class CampoController {
         roleId: { not: '1' },
         user: { notIn: ['admin', 'ADMIN'] },
         role: {
-          modules: { hasSome: ['comercial_campo', 'operaciones_campo'] },
-          NOT: { modules: { hasSome: ['control_gerencial', 'admin'] } }
+          is: {
+            modules: { hasSome: ['comercial_campo', 'operaciones_campo'] },
+            NOT: { modules: { hasSome: ['control_gerencial', 'admin'] } }
+          }
         }
       }
     ];
@@ -5651,7 +5653,7 @@ class CampoController {
       const usuariosCampo = await prisma.user.findMany({
         where: this.getFiltroOperadoresCampo({
           hoyRange: { gte: startOfToday, lte: endOfToday },
-          actividadRange: modoPeriodo === 'todos' ? 'ALL' : where.checkInHora
+          actividadRange: modoPeriodo === 'todos' ? 'ALL' : (modoPeriodo === 'hoy' ? null : where.checkInHora)
         }),
         select: {
           id: true,

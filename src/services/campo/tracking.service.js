@@ -286,8 +286,10 @@ class TrackingService {
             user: { notIn: ['admin', 'ADMIN'] },
             roleId: { not: '1' },
             role: {
-              modules: { hasSome: ['comercial_campo', 'operaciones_campo'] },
-              NOT: { modules: { hasSome: ['control_gerencial', 'admin'] } }
+              is: {
+                modules: { hasSome: ['comercial_campo', 'operaciones_campo'] },
+                NOT: { modules: { hasSome: ['control_gerencial', 'admin'] } }
+              }
             }
           },
           {
