@@ -42,6 +42,17 @@ class TrackingService {
 
     const latNum = parseFloat(lat);
     const lngNum = parseFloat(lng);
+    const precisionNum = precision !== null && precision !== undefined && precision !== '' ? parseFloat(precision) : null;
+    if (
+      !Number.isFinite(latNum) || !Number.isFinite(lngNum) ||
+      (latNum === 0 && lngNum === 0) ||
+      Math.abs(latNum) > 90 || Math.abs(lngNum) > 180
+    ) {
+      throw new Error('Coordenadas GPS inválidas o vacías.');
+    }
+    if (precisionNum !== null && Number.isFinite(precisionNum) && precisionNum > 2000) {
+      throw new Error('Señal GPS demasiado imprecisa (>2000m); descartada para mantener ubicación real.');
+    }
     const velocidadNum = parseFloat(velocidad) || 0;
     const mockDetectado = esSimulado || velocidadNum > 160;
     const enMovimiento = velocidadNum > 6;

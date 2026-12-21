@@ -3796,7 +3796,7 @@ class CampoController {
           ...v,
           lugar: lugarNombre,
           clienteNombre: lugarNombre,
-          direccion: direccionReal || 'Cartagena',
+          direccion: direccionReal || 'Sin dirección registrada',
           asesorNombre,
           usuarioNombre: asesorNombre,
           usuarioCargo: v.usuario?.cargo || 'Asesor Comercial',
@@ -6336,13 +6336,13 @@ class CampoController {
         const pingGps = pingPorUsuario.get(u.id);
         const pingsDeHoy = pingsHoyPorUsuario.get(u.id) || [];
 
-        // Resolver coordenadas en tiempo real del operador priorizando el evento GPS con timestamp más reciente real
+        // Resolver coordenadas reales del operador priorizando estrictamente el evento GPS con timestamp real más reciente
         const candidatosCoord = [];
-        if (paradaActiva?.checkInLat && paradaActiva?.checkInLng) {
+        if (paradaActiva?.checkInLat && paradaActiva?.checkInLng && (paradaActiva.checkInLat !== 0 || paradaActiva.checkInLng !== 0)) {
           candidatosCoord.push({
             lat: Number(paradaActiva.checkInLat),
             lng: Number(paradaActiva.checkInLng),
-            ts: new Date(paradaActiva.checkInHora).getTime() + 1000000 // prioridad en sitio activo
+            ts: new Date(paradaActiva.checkInHora).getTime()
           });
         }
         if (pingGps?.lat != null && pingGps?.lng != null && (pingGps.lat !== 0 || pingGps.lng !== 0)) {
@@ -6401,7 +6401,13 @@ class CampoController {
         } else if (ultimaParada) {
           textoUbicacion = `Última parada: ${ultimaParada.lugar} (${ultimaParada.fecha} • ${ultimaParada.horaLlegadaColombia})`;
         } else if (coordsObj) {
-          textoUbicacion = `GPS en tiempo real (${coordsObj.lat.toFixed(4)}, ${coordsObj.lng.toFixed(4)})`;
+          const gpsEsReciente = Boolean(mejorCoord?.ts && (ahora.getTime() - mejorCoord.ts) < 15 * 60 * 1000);
+          const fechaHoraGps = mejorCoord?.ts
+            ? `${getFechaColombia(new Date(mejorCoord.ts))} ${formatHoraColombia(new Date(mejorCoord.ts))}`
+            : '';
+          textoUbicacion = gpsEsReciente
+            ? `GPS en vivo (${coordsObj.lat.toFixed(4)}, ${coordsObj.lng.toFixed(4)})`
+            : `Último GPS registrado${fechaHoraGps ? ` (${fechaHoraGps})` : ''}: ${coordsObj.lat.toFixed(4)}, ${coordsObj.lng.toFixed(4)}`;
         }
 
         // Recorrido real de hoy (breadcrumbs GPS + paradas de hoy)

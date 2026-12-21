@@ -2771,9 +2771,10 @@ app.get('/api/db', authenticateToken, async (req, res) => {
 
 // POST /api/location/update: Reportar ubicación en tiempo real
 app.post('/api/location/update', authenticateToken, async (req, res) => {
-  const targetUser = req.body.user || req.user?.user;
-  const targetId = req.body.id || req.user?.id;
-  const { lat, lng } = req.body;
+  // Usar siempre la identidad autenticada del JWT para evitar que una caché local sobreescriba la ubicación de otro usuario
+  const targetUser = req.user?.user || req.body.user;
+  const targetId = req.user?.id || req.body.id;
+  const { lat, lng, precision } = req.body;
   if ((!targetUser && !targetId) || lat === undefined || lng === undefined) {
     return res.status(400).json({ error: 'Faltan datos de ubicación' });
   }
@@ -2785,8 +2786,12 @@ app.post('/api/location/update', authenticateToken, async (req, res) => {
 
   const parsedLat = parseFloat(lat);
   const parsedLng = parseFloat(lng);
+  const parsedPrecision = precision !== undefined && precision !== null && precision !== '' ? parseFloat(precision) : null;
   if (isNaN(parsedLat) || isNaN(parsedLng) || parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180 || (parsedLat === 0 && parsedLng === 0)) {
     return res.status(400).json({ error: 'Coordenadas numéricas inválidas o fuera de rango geográfico' });
+  }
+  if (parsedPrecision !== null && Number.isFinite(parsedPrecision) && parsedPrecision > 2000) {
+    return res.json({ success: true, ignored: true, reason: 'low_accuracy_ip_location' });
   }
 
   try {
