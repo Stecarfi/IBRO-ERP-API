@@ -1052,50 +1052,13 @@ class CampoController {
     }
   }
 
-  getFiltroOperadoresCampo(options = {}) {
-    const { hoyRange = null, actividadRange = null } = options || {};
-    const orClauses = [
-      {
-        esComercialCampo: true,
-        esDelegadoGerencia: false,
-        roleId: { not: '1' },
-        user: { notIn: ['admin', 'ADMIN'] }
-      },
-      {
-        esDelegadoGerencia: false,
-        roleId: { not: '1' },
-        user: { notIn: ['admin', 'ADMIN'] },
-        role: {
-          is: {
-            modules: { hasSome: ['comercial_campo', 'operaciones_campo'] },
-            NOT: { modules: { hasSome: ['control_gerencial', 'admin'] } }
-          }
-        }
-      }
-    ];
-
-    if (hoyRange && hoyRange.gte && hoyRange.lte) {
-      orClauses.push(
-        { jornadas: { some: { horaInicio: hoyRange } } },
-        { visitasCampo: { some: { checkInHora: hoyRange } } }
-      );
-    }
-
-    if (actividadRange === 'ALL') {
-      orClauses.push(
-        { jornadas: { some: {} } },
-        { visitasCampo: { some: { checkInHora: { not: null } } } }
-      );
-    } else if (actividadRange && typeof actividadRange === 'object') {
-      orClauses.push(
-        { jornadas: { some: { horaInicio: actividadRange } } },
-        { visitasCampo: { some: { checkInHora: actividadRange } } }
-      );
-    }
-
+  getFiltroOperadoresCampo() {
     return {
       isLocked: false,
-      OR: orClauses
+      esComercialCampo: true,
+      esDelegadoGerencia: false,
+      roleId: { not: '1' },
+      user: { notIn: ['admin', 'ADMIN'] }
     };
   }
 
@@ -1123,7 +1086,7 @@ class CampoController {
       });
 
       const comerciales = await prisma.user.findMany({
-        where: this.getFiltroOperadoresCampo({ hoyRange: { gte: startOfDay, lte: endOfDay } }),
+        where: this.getFiltroOperadoresCampo(),
         select: {
           id: true,
           nombre: true,
@@ -2751,9 +2714,9 @@ class CampoController {
         presenciaMap.set(String(p.id), p);
       });
 
-      // 1. Obtener operadores en campo (incluye cualquier usuario con turno/visita hoy)
+      // 1. Obtener únicamente operadores con perfil Comercial en Campo (nunca Delegados ni Administradores)
       const comerciales = await prisma.user.findMany({
-        where: this.getFiltroOperadoresCampo({ hoyRange: { gte: startOfDay, lte: endOfDay } }),
+        where: this.getFiltroOperadoresCampo(),
         select: {
           id: true,
           nombre: true,
@@ -3666,12 +3629,9 @@ class CampoController {
         if (fechaHasta) fin = new Date(`${String(fechaHasta).split('T')[0]}T23:59:59.999-05:00`);
       }
 
-      // 0. Obtener lista oficial de operadores de campo (incluyendo quienes tienen turno o visitas en el período)
+      // 0. Obtener lista oficial de operadores con perfil Comercial en Campo
       const usuariosCampo = await prisma.user.findMany({
-        where: this.getFiltroOperadoresCampo({
-          hoyRange: { gte: startOfToday, lte: endOfToday },
-          actividadRange: modoPeriodo === 'todos' ? 'ALL' : { gte: inicio, lte: fin }
-        }),
+        where: this.getFiltroOperadoresCampo(),
         select: {
           id: true,
           nombre: true,
@@ -5141,10 +5101,9 @@ class CampoController {
       const { fecha, usuarioId, busqueda } = req.query;
       const esDel = this.esDelegado(req.user);
 
-      // 1. Obtener lista de usuarios operadores en campo (incluye usuarios con turno o visitas hoy)
-      const { startOfDay: hoyIniPanel, endOfDay: hoyFinPanel } = getColombiaDayBounds(new Date());
+      // 1. Obtener lista estricta de usuarios con perfil Comercial en Campo (excluir Delegados y Administradores)
       const whereUsers = {
-        ...this.getFiltroOperadoresCampo({ hoyRange: { gte: hoyIniPanel, lte: hoyFinPanel } })
+        ...this.getFiltroOperadoresCampo()
       };
 
       if (!esDel && req.user?.id) {
@@ -5648,13 +5607,10 @@ class CampoController {
         fechaStr = 'TODOS';
       }
 
-      // 1. Obtener lista de Operadores en Campo (incluyendo usuarios con turno hoy o actividad en el período)
+      // 1. Obtener únicamente Operadores con perfil Comercial en Campo (nunca Delegados ni Administradores)
       const { startOfDay: startOfToday, endOfDay: endOfToday } = getColombiaDayBounds(ahora);
       const usuariosCampo = await prisma.user.findMany({
-        where: this.getFiltroOperadoresCampo({
-          hoyRange: { gte: startOfToday, lte: endOfToday },
-          actividadRange: modoPeriodo === 'todos' ? 'ALL' : (modoPeriodo === 'hoy' ? null : where.checkInHora)
-        }),
+        where: this.getFiltroOperadoresCampo(),
         select: {
           id: true,
           nombre: true,

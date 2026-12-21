@@ -269,35 +269,15 @@ class TrackingService {
    * Obtiene la última posición conocida y estado de todos los colaboradores
    */
   async getUltimasUbicacionesPersonal() {
-    const { startOfDay, endOfDay } = getColombiaDayBounds(new Date());
+    const { startOfDay } = getColombiaDayBounds(new Date());
 
     const users = await prisma.user.findMany({
       where: {
         isLocked: false,
-        OR: [
-          {
-            esComercialCampo: true,
-            esDelegadoGerencia: false,
-            user: { notIn: ['admin', 'ADMIN'] },
-            roleId: { not: '1' }
-          },
-          {
-            esDelegadoGerencia: false,
-            user: { notIn: ['admin', 'ADMIN'] },
-            roleId: { not: '1' },
-            role: {
-              is: {
-                modules: { hasSome: ['comercial_campo', 'operaciones_campo'] },
-                NOT: { modules: { hasSome: ['control_gerencial', 'admin'] } }
-              }
-            }
-          },
-          {
-            jornadas: {
-              some: { horaInicio: { gte: startOfDay, lte: endOfDay } }
-            }
-          }
-        ]
+        esComercialCampo: true,
+        esDelegadoGerencia: false,
+        user: { notIn: ['admin', 'ADMIN'] },
+        roleId: { not: '1' }
       },
       select: {
         id: true,
@@ -421,6 +401,8 @@ class TrackingService {
         cargo: u.cargo,
         foto: u.foto,
         roleId: u.roleId,
+        esComercialCampo: true,
+        esDelegadoGerencia: false,
         isOnline: Boolean(jornadaActiva && pingReciente),
         lat: mejorGps ? mejorGps.lat : u.lat,
         lng: mejorGps ? mejorGps.lng : u.lng,
