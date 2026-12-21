@@ -176,7 +176,7 @@ app.use(helmet({
 // 🛡️ Rate Limiting Global (Anti-DDoS) - Excluye preflights OPTIONS y video streaming
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutos
-  max: parseInt(process.env.API_RATE_LIMIT_MAX, 10) || 1500, // límite generoso por IP
+  max: parseInt(process.env.API_RATE_LIMIT_MAX, 10) || 4000, // límite amplio para múltiples equipos tras una misma IP corporativa
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Demasiadas peticiones detectadas (Anti-DDoS). Intente más tarde.' },
