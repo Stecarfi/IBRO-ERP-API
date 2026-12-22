@@ -2825,13 +2825,60 @@ app.post('/api/location/update', authenticateToken, async (req, res) => {
       }
     });
 
+    // Si el colaborador tiene una jornada laboral abierta hoy, guardar también el punto en rastreoUbicacion
+    // para que el recorrido en vivo y el historial reflejen el desplazamiento real incluso desde AppContext
+    const resolvedUserId = existingUser?.id || (targetId ? String(targetId) : null);
+    if (resolvedUserId) {
+      try {
+        const jActiva = await prisma.jornadaLaboral.findFirst({
+          where: {
+            usuarioId: resolvedUserId,
+            horaInicio: { gte: startOfDayCol },
+            horaFin: null,
+            estado: { in: ['Iniciada', 'En Pausa', 'En Ruta', 'Activa'] }
+          },
+          orderBy: { horaInicio: 'desc' }
+        });
+        if (jActiva) {
+          const ultimoPunto = await prisma.rastreoUbicacion.findFirst({
+            where: { usuarioId: resolvedUserId, jornadaId: jActiva.id },
+            orderBy: { timestamp: 'desc' }
+          });
+          const elapsedMs = ultimoPunto?.timestamp ? (now - new Date(ultimoPunto.timestamp).getTime()) : Infinity;
+          const movedDeg = ultimoPunto
+            ? Math.max(Math.abs(parsedLat - Number(ultimoPunto.lat)), Math.abs(parsedLng - Number(ultimoPunto.lng)))
+            : Infinity;
+          if (elapsedMs >= 20000 || movedDeg >= 0.00015) {
+            await prisma.rastreoUbicacion.create({
+              data: {
+                usuarioId: resolvedUserId,
+                jornadaId: jActiva.id,
+                lat: parsedLat,
+                lng: parsedLng,
+                precision: parsedPrecision,
+                velocidad: Number.isFinite(velocidadNum) ? velocidadNum : 0,
+                bateria: Number.isFinite(bateriaNum) ? bateriaNum : null,
+                esSimulado: false,
+                enMovimiento: (Number.isFinite(velocidadNum) ? velocidadNum : 0) > 6,
+                redTipo: 'Online',
+                timestamp: new Date(now),
+                sincronizadoEn: new Date(now)
+              }
+            }).catch(() => {});
+          }
+        }
+      } catch (_) {}
+    }
+
     if (io) {
       io.emit('LOCATION_UPDATE', {
         user: existingUser?.user || targetUser,
-        id: existingUser?.id || targetId,
+        id: resolvedUserId || targetId,
+        usuarioId: resolvedUserId || targetId,
         lat: parsedLat,
         lng: parsedLng,
         lastLocationUpdate: now,
+        timestamp: nowIso,
         ubicacionHoy: true,
         gpsReciente: true,
         enLinea: true,
@@ -2840,11 +2887,13 @@ app.post('/api/location/update', authenticateToken, async (req, res) => {
         velocidad: velocidadNum
       });
       io.emit('CAMPO_TELEMETRIA_UPDATE', {
-        usuarioId: existingUser?.id || targetId,
+        usuarioId: resolvedUserId || targetId,
+        id: resolvedUserId || targetId,
         user: existingUser?.user || targetUser,
         lat: parsedLat,
         lng: parsedLng,
         lastLocationUpdate: now,
+        timestamp: nowIso,
         bateria: bateriaNum,
         velocidad: velocidadNum,
         enVivo: true

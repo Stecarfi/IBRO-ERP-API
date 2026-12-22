@@ -423,6 +423,7 @@ class CampoController {
       const parsed = pingUbicacionSchema.parse(req.body);
       const io = req.app?.get('io');
       const breadcrumb = await trackingService.registrarPing(req.user.id, parsed, io);
+      _movimientosDiaCache.clear();
       res.json({ success: true, breadcrumb });
     } catch (err) {
       res.status(400).json({ error: this.formatearError(err) });
@@ -434,6 +435,7 @@ class CampoController {
       const parsed = batchUbicacionesSchema.parse(req.body);
       const io = req.app?.get('io');
       const result = await trackingService.registrarBatch(req.user.id, parsed.puntos, io);
+      _movimientosDiaCache.clear();
       res.json({ success: true, ...result });
     } catch (err) {
       res.status(400).json({ error: this.formatearError(err) });
@@ -2166,20 +2168,24 @@ class CampoController {
       const {
         usuarioId: bodyUsuarioId,
         comercialId,
+        asesorId,
         clienteExternoId: bodyClienteId,
+        clienteId,
         clienteNombre: bodyClienteNombre = '',
         rutaId = null,
         ventaId = null,
         tipoAccion = 'Seguimiento Obligatorio a Cliente',
         titulo = '',
-        instrucciones = '',
+        instrucciones: bodyInstrucciones = '',
+        instruccion = '',
         observaciones = '',
         prioridad = 'Alta',
         fechaLimite = null
       } = req.body || {};
 
-      let resolvedClienteId = paramClienteId || bodyClienteId || null;
-      let targetUserId = bodyUsuarioId || comercialId || null;
+      const instrucciones = bodyInstrucciones || instruccion || '';
+      let resolvedClienteId = paramClienteId || bodyClienteId || clienteId || null;
+      let targetUserId = bodyUsuarioId || comercialId || asesorId || null;
       let nombreCliente = bodyClienteNombre || '';
 
       if (resolvedClienteId) {
@@ -3098,7 +3104,11 @@ class CampoController {
 
   async crearClienteExterno(req, res) {
     try {
-      const data = await operacionExternaService.crearClienteExterno(req.user.id, req.body);
+      const requestedComercialId = req.body?.comercialId || req.body?.usuarioId || null;
+      const targetComercialId = (this.esDelegado(req.user) && requestedComercialId)
+        ? requestedComercialId
+        : req.user.id;
+      const data = await operacionExternaService.crearClienteExterno(targetComercialId, req.body);
       
       const io = req.app?.get ? req.app.get('io') : null;
       if (io) {
@@ -6394,19 +6404,21 @@ class CampoController {
         const tsUltParada = ultimaParada?.checkInHora ? new Date(ultimaParada.checkInHora).getTime() : 0;
 
         let textoUbicacion = 'Sin reporte GPS';
+        const gpsEsReciente = Boolean(coordsObj && mejorCoord?.ts && (ahora.getTime() - mejorCoord.ts) < 15 * 60 * 1000);
         if (paradaActiva) {
           textoUbicacion = `En sitio: ${paradaActiva.lugar} (desde ${paradaActiva.horaLlegadaColombia})`;
+        } else if (enTurnoActivo && gpsEsReciente && coordsObj) {
+          textoUbicacion = `En ruta • GPS en vivo (${formatHoraColombia(new Date(mejorCoord.ts))}) • ${coordsObj.lat.toFixed(4)}, ${coordsObj.lng.toFixed(4)}`;
         } else if (ultimoTurnoObj && tsUltTurno > tsUltParada) {
           textoUbicacion = `Último turno: ${ultimoTurnoObj.fechaLegible} (${ultimoTurnoObj.horaInicio} → ${ultimoTurnoObj.horaFin} • ${ultimoTurnoObj.duracionTexto}${ultimoTurnoObj.distanciaKm ? ` • ${ultimoTurnoObj.distanciaKm} km` : ''})`;
         } else if (ultimaParada) {
           textoUbicacion = `Última parada: ${ultimaParada.lugar} (${ultimaParada.fecha} • ${ultimaParada.horaLlegadaColombia})`;
         } else if (coordsObj) {
-          const gpsEsReciente = Boolean(mejorCoord?.ts && (ahora.getTime() - mejorCoord.ts) < 15 * 60 * 1000);
           const fechaHoraGps = mejorCoord?.ts
             ? `${getFechaColombia(new Date(mejorCoord.ts))} ${formatHoraColombia(new Date(mejorCoord.ts))}`
             : '';
           textoUbicacion = gpsEsReciente
-            ? `GPS en vivo (${coordsObj.lat.toFixed(4)}, ${coordsObj.lng.toFixed(4)})`
+            ? `GPS en vivo (${formatHoraColombia(new Date(mejorCoord.ts))}) • ${coordsObj.lat.toFixed(4)}, ${coordsObj.lng.toFixed(4)}`
             : `Último GPS registrado${fechaHoraGps ? ` (${fechaHoraGps})` : ''}: ${coordsObj.lat.toFixed(4)}, ${coordsObj.lng.toFixed(4)}`;
         }
 

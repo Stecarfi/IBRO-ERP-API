@@ -33,6 +33,7 @@ router.get('/visitas/historial', (req, res) => campoController.getHistorialVisit
 router.get('/visitas/todas', (req, res) => campoController.getHistorialVisitas(req, res));
 router.post('/visitas/check-in', (req, res) => campoController.checkInVisita(req, res));
 router.post('/visitas/check-out', (req, res) => campoController.checkOutVisita(req, res));
+router.put('/visitas/:id', (req, res) => campoController.actualizarMovimiento(req, res));
 router.delete('/visitas', (req, res) => campoController.eliminarTodasVisitas(req, res));
 router.delete('/visitas/:id', (req, res) => campoController.eliminarVisita(req, res));
 
