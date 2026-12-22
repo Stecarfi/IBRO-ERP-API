@@ -2790,7 +2790,7 @@ app.post('/api/location/update', authenticateToken, async (req, res) => {
   if (isNaN(parsedLat) || isNaN(parsedLng) || parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180 || (parsedLat === 0 && parsedLng === 0)) {
     return res.status(400).json({ error: 'Coordenadas numéricas inválidas o fuera de rango geográfico' });
   }
-  if (parsedPrecision !== null && Number.isFinite(parsedPrecision) && parsedPrecision > 2000) {
+  if (parsedPrecision !== null && Number.isFinite(parsedPrecision) && parsedPrecision > 10000) {
     return res.json({ success: true, ignored: true, reason: 'low_accuracy_ip_location' });
   }
 

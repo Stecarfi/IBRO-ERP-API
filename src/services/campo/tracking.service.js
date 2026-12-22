@@ -50,8 +50,8 @@ class TrackingService {
     ) {
       throw new Error('Coordenadas GPS inválidas o vacías.');
     }
-    if (precisionNum !== null && Number.isFinite(precisionNum) && precisionNum > 2000) {
-      throw new Error('Señal GPS demasiado imprecisa (>2000m); descartada para mantener ubicación real.');
+    if (precisionNum !== null && Number.isFinite(precisionNum) && precisionNum > 10000) {
+      throw new Error('Señal GPS demasiado imprecisa (>10km); descartada para mantener ubicación real.');
     }
     const velocidadNum = parseFloat(velocidad) || 0;
     const mockDetectado = esSimulado || velocidadNum > 160;
