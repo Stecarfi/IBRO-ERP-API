@@ -7898,7 +7898,7 @@ class CampoController {
   async guardarInformeSemanal(req, res) {
     try {
       const {
-        id,
+        id: bodyId,
         titulo,
         fechaInicio,
         fechaFin,
@@ -7906,8 +7906,10 @@ class CampoController {
         resumenEjecutivo,
         kpisSemana,
         estado = 'Radicado',
-        enviarAlDelegado = true
+        enviarAlDelegado = true,
+        conservarEstado = false
       } = req.body || {};
+      const id = bodyId || req.params?.id || null;
 
       if (!contenidoHtml || !String(contenidoHtml).trim()) {
         return res.status(400).json({ error: 'El documento del informe semanal no puede estar vacío.' });
@@ -7918,7 +7920,7 @@ class CampoController {
       const fIni = fechaInicio || getFechaColombia(new Date());
       const fFin = fechaFin || getFechaColombia(new Date());
       const tituloFinal = (titulo || `Informe Semanal de Ruta (${fIni} al ${fFin}) — ${asesorNombre}`).trim();
-      const estadoFinal = enviarAlDelegado ? 'Enviado al Delegado' : (estado || 'Borrador');
+      let estadoFinal = enviarAlDelegado ? 'Enviado al Delegado' : (estado || 'Borrador');
 
       const metaObj = {
         tipoRegistro: 'META_INFORME_SEMANAL',
@@ -7943,7 +7945,18 @@ class CampoController {
           return res.status(403).json({ error: 'No autorizado para editar este informe.' });
         }
         const prevComentarios = Array.isArray(existente.comentarios) ? existente.comentarios : [];
+        const prevMeta = prevComentarios.find(c => c && c.tipoRegistro === 'META_INFORME_SEMANAL') || {};
         const prevRevisiones = prevComentarios.filter(c => c && c.tipoRegistro === 'REVISION_DELEGADO');
+        if (!enviarAlDelegado && conservarEstado && existente.estado) {
+          estadoFinal = existente.estado;
+        }
+        const metaActualizada = {
+          ...prevMeta,
+          ...metaObj,
+          kpisSemana: (kpisSemana && Object.keys(kpisSemana).length > 0) ? kpisSemana : (prevMeta.kpisSemana || {}),
+          fechaRadicacion: enviarAlDelegado ? new Date().toISOString() : (prevMeta.fechaRadicacion || metaObj.fechaRadicacion),
+          fechaUltimaEdicion: new Date().toISOString()
+        };
 
         registro = await prisma.actividadCampo.update({
           where: { id: String(id) },
@@ -7951,11 +7964,12 @@ class CampoController {
             titulo: tituloFinal,
             descripcion: String(contenidoHtml),
             estado: estadoFinal,
+            fechaProgramada: new Date(`${fFin}T12:00:00-05:00`),
             fechaFinalizacion: enviarAlDelegado ? new Date() : existente.fechaFinalizacion,
-            comentarios: [metaObj, ...prevRevisiones]
+            comentarios: [metaActualizada, ...prevRevisiones]
           },
           include: {
-            usuario: { select: { id: true, nombre: true, apellido: true, cargo: true, user: true, foto: true, telefono: true } }
+            usuario: { select: { id: true, nombre: true, apellido: true, cargo: true, user: true, telefono: true } }
           }
         });
       } else {
