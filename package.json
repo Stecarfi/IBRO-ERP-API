@@ -5,7 +5,7 @@
   "main": "src/index.js",
   "private": true,
   "scripts": {
-    "start": "node src/index.js",
+    "start": "node --max-old-space-size=384 src/index.js",
     "dev": "nodemon src/index.js",
     "build": "prisma generate",
     "migrate": "npx prisma generate && npx prisma db push",

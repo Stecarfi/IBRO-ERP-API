@@ -1955,23 +1955,26 @@ class CampoController {
           usuario: { select: { id: true, nombre: true, apellido: true, cargo: true } },
           asignadoPor: { select: { id: true, nombre: true, apellido: true } }
         },
-        orderBy: { fechaProgramada: 'desc' }
+        orderBy: { fechaProgramada: 'desc' },
+        take: 150
       });
 
       const hoyCol = getFechaColombia(new Date());
 
       // Optimización: 1 sola consulta en lote a VisitaCampo para todas las rutas (evita N*2 consultas y agotamiento del pool de Prisma)
       const rutaUserIds = Array.from(new Set(rutas.map(r => r.usuarioId).filter(Boolean)));
-      const todasVisitasUsuarios = rutaUserIds.length > 0
+      const todasVisitasUsuariosDesc = rutaUserIds.length > 0
         ? await prisma.visitaCampo.findMany({
             where: { usuarioId: { in: rutaUserIds } },
             include: {
               clienteExterno: { select: { id: true, nombre: true, direccion: true, telefono: true, contacto: true } },
               cliente: { select: { id: true, nom: true, direccion: true, tel: true } }
             },
-            orderBy: { createdAt: 'asc' }
+            orderBy: { createdAt: 'desc' },
+            take: 500
           }).catch(() => [])
         : [];
+      const todasVisitasUsuarios = [...todasVisitasUsuariosDesc].reverse();
 
       // Enriquecer cada ruta con el progreso real de sus paradas en VisitaCampo y su estado oficial (Pendiente, En Curso, Finalizada)
       const rutasEnriquecidas = rutas.map((r) => {
@@ -7739,7 +7742,7 @@ class CampoController {
   /**
    * Formatea un registro ActividadCampo (INF-SEM-*) como objeto de Informe Semanal
    */
-  formatearRegistroInformeSemanal(act) {
+  formatearRegistroInformeSemanal(act, { incluirHtml = true } = {}) {
     const rawMeta = Array.isArray(act.comentarios)
       ? (act.comentarios.find(c => c && c.tipoRegistro === 'META_INFORME_SEMANAL') || act.comentarios[0] || {})
       : (typeof act.comentarios === 'object' && act.comentarios !== null ? act.comentarios : {});
@@ -7777,7 +7780,8 @@ class CampoController {
       fechaRecepcion,
       recibidoPorNombre,
       totalComentarios: revisiones.length,
-      contenidoHtml: act.descripcion || '',
+      contenidoHtml: incluirHtml ? (act.descripcion || '') : '',
+      contenidoCargado: incluirHtml,
       resumenEjecutivo: rawMeta.resumenEjecutivo || '',
       kpisSemana: rawMeta.kpisSemana || {},
       comentarioDelegado: ultimaRev?.comentario || rawMeta.comentarioDelegado || '',
@@ -7790,12 +7794,14 @@ class CampoController {
   }
 
   /**
-   * Lista los Informes Semanales guardados o radicados al Delegado de Gerencia
+   * Lista los Informes Semanales guardados o radicados al Delegado de Gerencia.
+   * Soporta ?resumen=1 para omitir el HTML completo (evita consumo alto de RAM/red en listados).
    */
   async getInformesSemanales(req, res) {
     try {
       const esDel = this.esDelegado(req.user);
-      const { usuarioId, estado } = req.query;
+      const { usuarioId, estado, resumen, sinHtml } = req.query;
+      const soloResumen = resumen === '1' || resumen === 'true' || sinHtml === '1' || sinHtml === 'true';
 
       const where = {
         codigo: { startsWith: 'INF-' }
@@ -7813,20 +7819,76 @@ class CampoController {
         where.estado = estado;
       }
 
+      const selectFields = {
+        id: true,
+        codigo: true,
+        usuarioId: true,
+        titulo: true,
+        estado: true,
+        fechaProgramada: true,
+        fechaFinalizacion: true,
+        comentarios: true,
+        createdAt: true,
+        usuario: { select: { id: true, nombre: true, apellido: true, cargo: true, user: true, telefono: true } },
+        asignadoPor: { select: { id: true, nombre: true, apellido: true } }
+      };
+      if (!soloResumen) {
+        selectFields.descripcion = true;
+      }
+
       const registros = await prisma.actividadCampo.findMany({
         where,
-        include: {
-          usuario: { select: { id: true, nombre: true, apellido: true, cargo: true, user: true, foto: true, telefono: true } },
-          asignadoPor: { select: { id: true, nombre: true, apellido: true } }
-        },
-        orderBy: { createdAt: 'desc' }
+        select: selectFields,
+        orderBy: { createdAt: 'desc' },
+        take: 100
       });
 
-      const informes = registros.map(r => this.formatearRegistroInformeSemanal(r));
+      const informes = registros.map(r => this.formatearRegistroInformeSemanal(r, { incluirHtml: !soloResumen }));
       res.json({ success: true, informes });
     } catch (err) {
       console.error('[getInformesSemanales Error]:', err);
       res.status(500).json({ error: err.message || 'Error al listar informes semanales.' });
+    }
+  }
+
+  /**
+   * Obtiene el detalle completo (incluyendo contenidoHtml) de un solo Informe Semanal bajo demanda.
+   */
+  async getInformeSemanalById(req, res) {
+    try {
+      const { id } = req.params;
+      const registro = await prisma.actividadCampo.findUnique({
+        where: { id: String(id) },
+        select: {
+          id: true,
+          codigo: true,
+          usuarioId: true,
+          titulo: true,
+          descripcion: true,
+          estado: true,
+          fechaProgramada: true,
+          fechaFinalizacion: true,
+          comentarios: true,
+          createdAt: true,
+          usuario: { select: { id: true, nombre: true, apellido: true, cargo: true, user: true, telefono: true } },
+          asignadoPor: { select: { id: true, nombre: true, apellido: true } }
+        }
+      });
+
+      if (!registro) {
+        return res.status(404).json({ error: 'Informe semanal no encontrado.' });
+      }
+      if (!this.esDelegado(req.user) && registro.usuarioId !== req.user.id) {
+        return res.status(403).json({ error: 'No autorizado para consultar este informe.' });
+      }
+
+      res.json({
+        success: true,
+        informe: this.formatearRegistroInformeSemanal(registro, { incluirHtml: true })
+      });
+    } catch (err) {
+      console.error('[getInformeSemanalById Error]:', err);
+      res.status(500).json({ error: err.message || 'Error al cargar el detalle del informe semanal.' });
     }
   }
 
@@ -8300,7 +8362,7 @@ class CampoController {
         this.invokeInternal(this.getVentasExternas, req, {}),
         this.invokeInternal(this.getClientesExternos, req, {}),
         this.invokeInternal(this.getNovedadesComercial, req, {}),
-        this.invokeInternal(this.getInformesSemanales, req, {})
+        this.invokeInternal(this.getInformesSemanales, req, { resumen: '1' })
       ]);
 
       return res.json({

@@ -1903,6 +1903,16 @@ app.get('/api/db', authenticateToken, async (req, res) => {
   res.setHeader('Expires', '0');
   try {
     const windowCfg = parseDbWindowQuery(req.query);
+    const USER_REL_SELECT = {
+      id: true,
+      user: true,
+      nombre: true,
+      apellido: true,
+      cargo: true,
+      correo: true,
+      telefono: true,
+      codigoAsesor: true
+    };
 
     // Lote 1 (4 consultas): Catálogos maestros principales
     const [users, roles, clientesRaw, inventarioRaw] = await Promise.all([
@@ -1928,17 +1938,26 @@ app.get('/api/db', authenticateToken, async (req, res) => {
       prisma.inventario.findMany({ orderBy: { id: 'asc' } })
     ]);
 
+    const userFirmaById = new Map(users.map(u => [u.id, u.firma || '']));
+    const userByUsername = new Map();
+    const userByFullName = new Map();
+    for (const u of users) {
+      if (u.user) userByUsername.set(u.user.toLowerCase(), u);
+      const full = `${u.nombre || ''} ${u.apellido || ''}`.trim().toLowerCase();
+      if (full && !userByFullName.has(full)) userByFullName.set(full, u);
+    }
+
     // Lote 2 (4 consultas): Transaccionales comerciales y postventa
     const [ventasDesc, cotizacionesDesc, pqrsDesc, serviciosDesc] = await Promise.all([
       prisma.venta.findMany({
         where: buildTransactionalWhere(windowCfg, { dateField: 'fecha' }),
-        include: { cliente: true, items: { include: { producto: true } }, vendedor: true },
+        include: { cliente: true, items: { include: { producto: true } }, vendedor: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
       prisma.cotizacion.findMany({
         where: buildTransactionalWhere(windowCfg, { dateField: 'fecha' }),
-        include: { cliente: true, items: { include: { producto: true } }, vendedor: true },
+        include: { cliente: true, items: { include: { producto: true } }, vendedor: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
@@ -1947,7 +1966,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
           dateField: 'fecha',
           closedStates: ['Cerrado', 'Cerrada', 'Resuelto', 'Resuelta', 'Finalizado']
         }),
-        include: { cliente: true, usuarioAsignado: true },
+        include: { cliente: true, usuarioAsignado: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
@@ -1956,7 +1975,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
           dateField: 'fechaProg',
           closedStates: ['Finalizado', 'Cerrado', 'Cancelado', 'Entregado']
         }),
-        include: { cliente: true, tecnico: true },
+        include: { cliente: true, tecnico: { select: USER_REL_SELECT } },
         orderBy: { fechaProg: 'desc' },
         take: windowCfg.limit
       })
@@ -1969,7 +1988,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
           dateField: 'fecha',
           closedStates: ['Aprobado', 'Aprobada', 'Rechazado', 'Rechazada']
         }),
-        include: { asesor: true },
+        include: { asesor: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
@@ -1979,13 +1998,13 @@ app.get('/api/db', authenticateToken, async (req, res) => {
           stateField: 'etapa',
           closedStates: [4]
         }),
-        include: { asesor: true, jefe: true },
+        include: { asesor: { select: USER_REL_SELECT }, jefe: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
       prisma.evaluacion.findMany({
         where: buildTransactionalWhere(windowCfg, { dateField: 'fecha' }),
-        include: { evaluador: true, evaluado: true },
+        include: { evaluador: { select: USER_REL_SELECT }, evaluado: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
@@ -2002,29 +2021,29 @@ app.get('/api/db', authenticateToken, async (req, res) => {
     // Lote 4 (5 consultas): Comunicaciones, auditoría y notificaciones
     const [anunciosRaw, chatGroupsRaw, chatDesc, auditoriaDesc, notificacionesDesc] = await Promise.all([
       prisma.anuncio.findMany({ orderBy: { id: 'asc' } }),
-      prisma.chatGroup.findMany({ include: { createdBy: true }, orderBy: { fecha: 'asc' } }),
-      prisma.chat.findMany({ include: { sender: true, receiver: true }, orderBy: { timestamp: 'desc' }, take: 200 }),
-      prisma.auditoria.findMany({ include: { user: true }, orderBy: { id: 'desc' }, take: 200 }),
-      prisma.notificacion.findMany({ include: { para: true }, orderBy: { id: 'desc' }, take: 100 })
+      prisma.chatGroup.findMany({ include: { createdBy: { select: USER_REL_SELECT } }, orderBy: { fecha: 'asc' } }),
+      prisma.chat.findMany({ include: { sender: { select: USER_REL_SELECT }, receiver: { select: USER_REL_SELECT } }, orderBy: { timestamp: 'desc' }, take: 200 }),
+      prisma.auditoria.findMany({ include: { user: { select: USER_REL_SELECT } }, orderBy: { id: 'desc' }, take: 200 }),
+      prisma.notificacion.findMany({ include: { para: { select: USER_REL_SELECT } }, orderBy: { id: 'desc' }, take: 100 })
     ]);
 
     // Lote 5 (4 consultas): Comisionistas, configuraciones y capacitaciones
     const [comisionistasRaw, config, informesConfig, capacitacionesRaw] = await Promise.all([
-      prisma.comisionista.findMany({ include: { owner: true }, orderBy: { id: 'asc' } }),
+      prisma.comisionista.findMany({ include: { owner: { select: USER_REL_SELECT } }, orderBy: { id: 'asc' } }),
       prisma.whatsappConfig.findFirst(),
       prisma.informesConfig.findUnique({ where: { id: 1 } }),
-      prisma.capacitacion.findMany({ include: { creador: true }, orderBy: { fecha: 'desc' } })
+      prisma.capacitacion.findMany({ include: { creador: { select: USER_REL_SELECT } }, orderBy: { fecha: 'desc' }, take: 100 })
     ]);
 
     // Lote 6 (3 consultas): Ventas externas de campo
     const [cotizacionesExternasRaw, ventasExternasRaw, clientes_externos] = await Promise.all([
       prisma.cotizacionExternaCampo.findMany({
-        include: { clienteExterno: true, comercial: true },
+        include: { clienteExterno: true, comercial: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: 200
       }),
       prisma.ventaExternaCampo.findMany({
-        include: { clienteExterno: true, comercial: true, cotizacion: true },
+        include: { clienteExterno: true, comercial: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: 200
       }),
@@ -2054,11 +2073,11 @@ app.get('/api/db', authenticateToken, async (req, res) => {
         }
       }
 
-      // Resolver asesor de forma automática
-      const advisorUser = users.find(u => 
-        (c.asesorNombre && `${u.nombre || ''} ${u.apellido || ''}`.trim().toLowerCase() === c.asesorNombre.trim().toLowerCase()) ||
-        (c.owner && u.user?.toLowerCase() === c.owner.toLowerCase())
-      );
+      // Resolver asesor de forma automática (búsqueda O(1) en Maps)
+      const advisorUser =
+        (c.asesorNombre ? userByFullName.get(c.asesorNombre.trim().toLowerCase()) : null) ||
+        (c.owner ? userByUsername.get(c.owner.toLowerCase()) : null) ||
+        null;
       const asesorCedula = c.asesorCedula || advisorUser?.cedula || advisorUser?.id || '';
       const asesorCodigo = c.asesorCodigo || advisorUser?.codigoAsesor || '';
       const asesorNombre = c.asesorNombre || (advisorUser ? `${advisorUser.nombre || ''} ${advisorUser.apellido || ''}`.trim() : '');
@@ -2148,7 +2167,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
         vendedorEmail: v.vendedorEmail || v.vendedor?.correo || '',
         vendedorMovil: v.vendedorMovil || v.vendedor?.telefono || '',
         vendedorCodigoAsesor: v.vendedorCodigoAsesor || v.vendedor?.codigoAsesor || '',
-        firmaAsesor: v.firmaAsesor || meta.firmaAsesor || v.vendedor?.firma || '',
+        firmaAsesor: v.firmaAsesor || meta.firmaAsesor || userFirmaById.get(v.vendedorId) || '',
         equipos: equiposList,
         materiales: v.materiales || [],
         numPedido: v.numPedido || meta.numPedido || (v.id.startsWith('PED-') ? v.id : 'PED-' + v.id.slice(-4)),
@@ -2398,7 +2417,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
         vendedorEmail: c.vendedorEmail || c.vendedor?.correo || '',
         vendedorMovil: c.vendedorMovil || c.vendedor?.telefono || '',
         vendedorCodigoAsesor: c.vendedorCodigoAsesor || c.vendedor?.codigoAsesor || '',
-        firmaAsesor: c.firmaAsesor || meta.firmaAsesor || c.vendedor?.firma || '',
+        firmaAsesor: c.firmaAsesor || meta.firmaAsesor || userFirmaById.get(c.vendedorId) || '',
         vigencia: c.vigencia,
         ivaTipo: c.ivaTipo || meta.ivaTipo || 'sin_iva',
         customIva: c.customIva ?? meta.customIva ?? null,
@@ -2645,7 +2664,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
         vendedorEmail: c.comercial?.correo || extMeta.vendedorEmail || '',
         vendedorMovil: c.comercial?.telefono || extMeta.vendedorMovil || '',
         vendedorCodigoAsesor: c.comercial?.codigoAsesor || extMeta.vendedorCodigoAsesor || '',
-        firmaAsesor: c.comercial?.firma || extMeta.firmaAsesor || '',
+        firmaAsesor: userFirmaById.get(c.comercialId) || extMeta.firmaAsesor || '',
         comercial: c.comercial ? {
           id: c.comercial.id,
           user: c.comercial.user,
@@ -2654,7 +2673,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
           email: c.comercial.correo,
           telefono: c.comercial.telefono,
           codigoAsesor: c.comercial.codigoAsesor,
-          firma: c.comercial.firma
+          firma: userFirmaById.get(c.comercial.id) || ''
         } : null,
         total: c.total,
         estado: c.estado,
@@ -2704,7 +2723,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
         vendedorEmail: v.comercial?.correo || extMeta.vendedorEmail || '',
         vendedorMovil: v.comercial?.telefono || extMeta.vendedorMovil || '',
         vendedorCodigoAsesor: v.comercial?.codigoAsesor || extMeta.vendedorCodigoAsesor || '',
-        firmaAsesor: v.comercial?.firma || extMeta.firmaAsesor || '',
+        firmaAsesor: userFirmaById.get(v.comercialId) || extMeta.firmaAsesor || '',
         comercial: v.comercial ? {
           id: v.comercial.id,
           user: v.comercial.user,
@@ -2713,7 +2732,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
           email: v.comercial.correo,
           telefono: v.comercial.telefono,
           codigoAsesor: v.comercial.codigoAsesor,
-          firma: v.comercial.firma
+          firma: userFirmaById.get(v.comercial.id) || ''
         } : null,
         total: v.valorVendido,
         valorVendido: v.valorVendido,

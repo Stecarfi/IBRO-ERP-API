@@ -186,6 +186,7 @@ router.delete('/movimientos/:id', (req, res) => campoController.eliminarMovimien
 // 17. Plataforma de Informes Semanales de Ruta (Editor Corporativo Tipo Word)
 router.get('/informes-semanales/datos-semana', (req, res) => campoController.getDatosSemanaInforme(req, res));
 router.get('/informes-semanales', (req, res) => campoController.getInformesSemanales(req, res));
+router.get('/informes-semanales/:id', (req, res) => campoController.getInformeSemanalById(req, res));
 router.post('/informes-semanales', (req, res) => campoController.guardarInformeSemanal(req, res));
 router.put('/informes-semanales/:id', (req, res) => campoController.guardarInformeSemanal(req, res));
 router.put('/informes-semanales/:id/revision', (req, res) => campoController.revisarInformeSemanal(req, res));
