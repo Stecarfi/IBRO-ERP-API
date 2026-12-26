@@ -58,17 +58,34 @@ class OperacionExternaService {
             }
           }
         },
-        orderBy: { createdAt: 'desc' }
+        orderBy: { createdAt: 'desc' },
+        take: 300
       }),
       prisma.visitaCampo.findMany({
         where: {
           checkInHora: { not: null },
           ...((!esDelegado && usuarioId) ? { usuarioId } : (usuarioId && usuarioId !== 'TODOS' ? { usuarioId } : {}))
         },
-        include: {
+        select: {
+          id: true,
+          codigo: true,
+          usuarioId: true,
+          clienteExternoId: true,
+          resultadoResumen: true,
+          resultadoVisita: true,
+          contactoAtendio: true,
+          tipoVisita: true,
+          observaciones: true,
+          actividadesRealizadas: true,
+          checkInLat: true,
+          checkInLng: true,
+          checkInHora: true,
+          checkOutHora: true,
+          createdAt: true,
           usuario: { select: { id: true, nombre: true, apellido: true, cargo: true } }
         },
-        orderBy: { checkInHora: 'desc' }
+        orderBy: { checkInHora: 'desc' },
+        take: 300
       })
     ]);
 
@@ -517,9 +534,10 @@ class OperacionExternaService {
       where,
       include: {
         clienteExterno: true,
-        comercial: { select: { id: true, user: true, nombre: true, apellido: true, cargo: true, telefono: true, correo: true, codigoAsesor: true, firma: true } }
+        comercial: { select: { id: true, user: true, nombre: true, apellido: true, cargo: true, telefono: true, correo: true, codigoAsesor: true } }
       },
-      orderBy: { fecha: 'desc' }
+      orderBy: { fecha: 'desc' },
+      take: 200
     });
   }
 
@@ -754,10 +772,11 @@ class OperacionExternaService {
       where,
       include: {
         clienteExterno: true,
-        cotizacion: true,
-        comercial: { select: { id: true, user: true, nombre: true, apellido: true, cargo: true, telefono: true, correo: true, codigoAsesor: true, firma: true } }
+        cotizacion: { select: { id: true, codigo: true, total: true, estado: true } },
+        comercial: { select: { id: true, user: true, nombre: true, apellido: true, cargo: true, telefono: true, correo: true, codigoAsesor: true } }
       },
-      orderBy: { fecha: 'desc' }
+      orderBy: { fecha: 'desc' },
+      take: 200
     });
   }
 

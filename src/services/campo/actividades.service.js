@@ -48,6 +48,7 @@ class ActividadesService {
     const actividades = await prisma.actividadCampo.findMany({
       where,
       orderBy: [{ fechaProgramada: 'asc' }, { createdAt: 'desc' }],
+      take: 200,
       include: {
         usuario: { select: { id: true, nombre: true, apellido: true, cargo: true } },
         asignadoPor: { select: { id: true, nombre: true, apellido: true } },

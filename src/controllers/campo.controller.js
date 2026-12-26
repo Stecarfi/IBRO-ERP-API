@@ -2791,7 +2791,7 @@ class CampoController {
         }
       });
 
-      // 3. Visitas del día
+      // 3. Visitas del día (select liviano sin adjuntos/firmas de Cliente)
       const visitasHoy = await prisma.visitaCampo.findMany({
         where: {
           usuarioId: { in: comercialesIds },
@@ -2801,7 +2801,12 @@ class CampoController {
             { createdAt: { gte: startOfDay, lte: endOfDay } }
           ]
         },
-        include: { cliente: true, prospecto: true, clienteExterno: true }
+        include: {
+          cliente: { select: { id: true, nom: true, direccion: true, tel: true } },
+          prospecto: true,
+          clienteExterno: true
+        },
+        take: 200
       });
 
       const visitasEnCursoPorUsuario = new Map();
@@ -2809,14 +2814,17 @@ class CampoController {
         visitasEnCursoPorUsuario.set(String(v.usuarioId), v);
       });
 
-      // 4. Últimos pings GPS registrados hoy
-      const ultimosPingsHoy = await prisma.rastreoUbicacion.findMany({
-        where: {
-          usuarioId: { in: comercialesIds },
-          timestamp: { gte: startOfDay }
-        },
-        orderBy: { timestamp: 'desc' }
-      });
+      // 4. Último ping GPS de hoy por comercial (distinct evita escanear miles de puntos)
+      const ultimosPingsHoy = comercialesIds.length > 0
+        ? await prisma.rastreoUbicacion.findMany({
+            where: {
+              usuarioId: { in: comercialesIds },
+              timestamp: { gte: startOfDay }
+            },
+            distinct: ['usuarioId'],
+            orderBy: { timestamp: 'desc' }
+          })
+        : [];
       const pingPorUsuario = new Map();
       ultimosPingsHoy.forEach(p => {
         const uId = String(p.usuarioId);

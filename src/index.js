@@ -1896,13 +1896,11 @@ app.post('/api/db/informes-config', authenticateToken, async (req, res) => {
   }
 });
 
-// Caché efímero + single-flight para GET /api/db (evita que múltiples pestañas/usuarios simultáneos multipliquen el uso de RAM)
+// Single-flight para GET /api/db (sin retener buffers grandes en caché entre peticiones para minimizar uso de RAM en 512 MB)
 const _dbInFlightByKey = new Map();
-const _dbResponseCacheByKey = new Map();
-const DB_CACHE_TTL_MS = 4000;
 
 const invalidateDbResponseCache = () => {
-  _dbResponseCacheByKey.clear();
+  // No-op: single-flight libera el buffer inmediatamente tras responder
 };
 
 // GET /api/db: Carga el JSON global para el frontend mapeando relaciones
@@ -1913,12 +1911,6 @@ app.get('/api/db', authenticateToken, async (req, res) => {
   try {
     const windowCfg = parseDbWindowQuery(req.query);
     const cacheKey = `${windowCfg.all ? 'all' : windowCfg.months}:${windowCfg.limit}:${windowCfg.cutoffIso || ''}`;
-
-    const cached = _dbResponseCacheByKey.get(cacheKey);
-    if (cached && (Date.now() - cached.ts) < DB_CACHE_TTL_MS) {
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      return res.send(cached.buf);
-    }
 
     if (_dbInFlightByKey.has(cacheKey)) {
       const sharedBuf = await _dbInFlightByKey.get(cacheKey);
@@ -2835,11 +2827,6 @@ app.get('/api/db', authenticateToken, async (req, res) => {
       }
     }), 'utf8');
 
-    _dbResponseCacheByKey.set(cacheKey, { ts: Date.now(), buf: payloadBuf });
-    if (_dbResponseCacheByKey.size > 4) {
-      const oldestKey = _dbResponseCacheByKey.keys().next().value;
-      if (oldestKey) _dbResponseCacheByKey.delete(oldestKey);
-    }
     return payloadBuf;
     })();
 
@@ -5880,11 +5867,17 @@ async function reconcileOnlineStatus() {
 app.get('/api/health', async (req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
+    const mem = process.memoryUsage();
     res.json({
       status: 'ok',
       database: 'connected',
       timestamp: new Date().toISOString(),
-      uptime: process.uptime()
+      uptime: process.uptime(),
+      memory: {
+        rssMB: Math.round(mem.rss / 1024 / 1024),
+        heapUsedMB: Math.round(mem.heapUsed / 1024 / 1024),
+        heapTotalMB: Math.round(mem.heapTotal / 1024 / 1024)
+      }
     });
   } catch (err) {
     console.error('[HealthCheck] Fallo conexión a base de datos:', err.message);

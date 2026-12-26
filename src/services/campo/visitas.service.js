@@ -86,22 +86,26 @@ class VisitasService {
       ];
     }
 
+    const CLIENTE_VISITA_SELECT = { id: true, doc: true, nom: true, direccion: true, tel: true, ciudad: true };
+    const COTIZACION_VISITA_SELECT = { id: true, numCotizacion: true, total: true, fecha: true };
+    const VENTA_VISITA_SELECT = { id: true, numPedido: true, total: true, fecha: true };
+
     const visitas = await prisma.visitaCampo.findMany({
       where,
       include: {
         usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true } },
-        cliente: true,
+        cliente: { select: CLIENTE_VISITA_SELECT },
         clienteExterno: true,
         prospecto: true,
-        cotizacion: true,
-        venta: true
+        cotizacion: { select: COTIZACION_VISITA_SELECT },
+        venta: { select: VENTA_VISITA_SELECT }
       },
       orderBy: [
         { checkInHora: 'desc' },
         { fechaProgramada: 'desc' },
         { createdAt: 'desc' }
       ],
-      take: 300
+      take: 200
     });
 
     return visitas.map(v => {
@@ -175,18 +179,22 @@ class VisitasService {
       }
     }
 
+    const CLIENTE_VISITA_SELECT = { id: true, doc: true, nom: true, direccion: true, tel: true, ciudad: true };
+    const COTIZACION_VISITA_SELECT = { id: true, numCotizacion: true, total: true, fecha: true };
+    const VENTA_VISITA_SELECT = { id: true, numPedido: true, total: true, fecha: true };
+
     return prisma.visitaCampo.findMany({
       where,
       include: {
         usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true } },
-        cliente: true,
+        cliente: { select: CLIENTE_VISITA_SELECT },
         clienteExterno: true,
         prospecto: true,
-        cotizacion: true,
-        venta: true
+        cotizacion: { select: COTIZACION_VISITA_SELECT },
+        venta: { select: VENTA_VISITA_SELECT }
       },
       orderBy: { createdAt: 'desc' },
-      take: 500
+      take: 200
     });
   }
 
