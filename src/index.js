@@ -1896,6 +1896,15 @@ app.post('/api/db/informes-config', authenticateToken, async (req, res) => {
   }
 });
 
+// Caché efímero + single-flight para GET /api/db (evita que múltiples pestañas/usuarios simultáneos multipliquen el uso de RAM)
+const _dbInFlightByKey = new Map();
+const _dbResponseCacheByKey = new Map();
+const DB_CACHE_TTL_MS = 4000;
+
+const invalidateDbResponseCache = () => {
+  _dbResponseCacheByKey.clear();
+};
+
 // GET /api/db: Carga el JSON global para el frontend mapeando relaciones
 app.get('/api/db', authenticateToken, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -1903,6 +1912,21 @@ app.get('/api/db', authenticateToken, async (req, res) => {
   res.setHeader('Expires', '0');
   try {
     const windowCfg = parseDbWindowQuery(req.query);
+    const cacheKey = `${windowCfg.all ? 'all' : windowCfg.months}:${windowCfg.limit}:${windowCfg.cutoffIso || ''}`;
+
+    const cached = _dbResponseCacheByKey.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < DB_CACHE_TTL_MS) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.send(cached.buf);
+    }
+
+    if (_dbInFlightByKey.has(cacheKey)) {
+      const sharedBuf = await _dbInFlightByKey.get(cacheKey);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.send(sharedBuf);
+    }
+
+    const buildPromise = (async () => {
     const USER_REL_SELECT = {
       id: true,
       user: true,
@@ -1912,6 +1936,34 @@ app.get('/api/db', authenticateToken, async (req, res) => {
       correo: true,
       telefono: true,
       codigoAsesor: true
+    };
+    const CLIENTE_REL_SELECT = {
+      id: true,
+      doc: true,
+      nom: true,
+      direccion: true,
+      ciudad: true,
+      departamento: true,
+      tel: true,
+      celularContacto: true,
+      correo: true,
+      correoFacturacion: true,
+      contactoComercial: true
+    };
+    const PRODUCTO_REL_SELECT = {
+      id: true,
+      cod: true,
+      ref: true
+    };
+    const CLIENTE_EXTERNO_REL_SELECT = {
+      id: true,
+      nombre: true,
+      nitDoc: true,
+      direccion: true,
+      ciudad: true,
+      telefono: true,
+      correo: true,
+      contacto: true
     };
 
     // Lote 1 (4 consultas): Catálogos maestros principales
@@ -1951,13 +2003,13 @@ app.get('/api/db', authenticateToken, async (req, res) => {
     const [ventasDesc, cotizacionesDesc, pqrsDesc, serviciosDesc] = await Promise.all([
       prisma.venta.findMany({
         where: buildTransactionalWhere(windowCfg, { dateField: 'fecha' }),
-        include: { cliente: true, items: { include: { producto: true } }, vendedor: { select: USER_REL_SELECT } },
+        include: { cliente: { select: CLIENTE_REL_SELECT }, items: { include: { producto: { select: PRODUCTO_REL_SELECT } } }, vendedor: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
       prisma.cotizacion.findMany({
         where: buildTransactionalWhere(windowCfg, { dateField: 'fecha' }),
-        include: { cliente: true, items: { include: { producto: true } }, vendedor: { select: USER_REL_SELECT } },
+        include: { cliente: { select: CLIENTE_REL_SELECT }, items: { include: { producto: { select: PRODUCTO_REL_SELECT } } }, vendedor: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
@@ -1966,7 +2018,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
           dateField: 'fecha',
           closedStates: ['Cerrado', 'Cerrada', 'Resuelto', 'Resuelta', 'Finalizado']
         }),
-        include: { cliente: true, usuarioAsignado: { select: USER_REL_SELECT } },
+        include: { cliente: { select: CLIENTE_REL_SELECT }, usuarioAsignado: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: windowCfg.limit
       }),
@@ -1975,7 +2027,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
           dateField: 'fechaProg',
           closedStates: ['Finalizado', 'Cerrado', 'Cancelado', 'Entregado']
         }),
-        include: { cliente: true, tecnico: { select: USER_REL_SELECT } },
+        include: { cliente: { select: CLIENTE_REL_SELECT }, tecnico: { select: USER_REL_SELECT } },
         orderBy: { fechaProg: 'desc' },
         take: windowCfg.limit
       })
@@ -2038,12 +2090,12 @@ app.get('/api/db', authenticateToken, async (req, res) => {
     // Lote 6 (3 consultas): Ventas externas de campo
     const [cotizacionesExternasRaw, ventasExternasRaw, clientes_externos] = await Promise.all([
       prisma.cotizacionExternaCampo.findMany({
-        include: { clienteExterno: true, comercial: { select: USER_REL_SELECT } },
+        include: { clienteExterno: { select: CLIENTE_EXTERNO_REL_SELECT }, comercial: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: 200
       }),
       prisma.ventaExternaCampo.findMany({
-        include: { clienteExterno: true, comercial: { select: USER_REL_SELECT } },
+        include: { clienteExterno: { select: CLIENTE_EXTERNO_REL_SELECT }, comercial: { select: USER_REL_SELECT } },
         orderBy: { fecha: 'desc' },
         take: 200
       }),
@@ -2749,7 +2801,7 @@ app.get('/api/db', authenticateToken, async (req, res) => {
       };
     });
 
-    res.json({
+    const payloadBuf = Buffer.from(JSON.stringify({
       users,
       roles,
       clientes,
@@ -2781,7 +2833,24 @@ app.get('/api/db', authenticateToken, async (req, res) => {
         cutoffIso: windowCfg.cutoffIso,
         limit: windowCfg.limit
       }
-    });
+    }), 'utf8');
+
+    _dbResponseCacheByKey.set(cacheKey, { ts: Date.now(), buf: payloadBuf });
+    if (_dbResponseCacheByKey.size > 4) {
+      const oldestKey = _dbResponseCacheByKey.keys().next().value;
+      if (oldestKey) _dbResponseCacheByKey.delete(oldestKey);
+    }
+    return payloadBuf;
+    })();
+
+    _dbInFlightByKey.set(cacheKey, buildPromise);
+    try {
+      const jsonBuf = await buildPromise;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.send(jsonBuf);
+    } finally {
+      _dbInFlightByKey.delete(cacheKey);
+    }
   } catch (error) {
     console.error('Error fetching database:', error);
     res.status(500).json({ error: 'Error al cargar la base de datos', details: error.message });
@@ -5363,7 +5432,8 @@ const isGroupMember = (group, authUser) => {
 };
 
 function broadcastUpdate(type = 'DB_UPDATE', diff = null) {
-  io.emit('db_update', { type, diff, timestamp: Date.now() });
+  invalidateDbResponseCache();
+  if (io) io.emit('db_update', { type, diff, timestamp: Date.now() });
 }
 
 const onlineUsers = new Map(); // socket.id -> username

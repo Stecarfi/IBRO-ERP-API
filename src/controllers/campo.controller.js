@@ -8036,9 +8036,10 @@ class CampoController {
 
       const io = req.app?.get ? req.app.get('io') : null;
       if (io) {
+        const informeLigeroSocket = { ...informeFormateado, contenidoHtml: '', contenidoCargado: false };
         io.emit('CAMPO_INFORME_SEMANAL_UPDATE', {
           accion: enviarAlDelegado ? 'RADICADO' : 'GUARDADO',
-          informe: informeFormateado,
+          informe: informeLigeroSocket,
           usuarioId: req.user.id,
           asesorNombre,
           timestamp: Date.now()
@@ -8181,9 +8182,10 @@ class CampoController {
 
       const io = req.app?.get ? req.app.get('io') : null;
       if (io) {
+        const informeLigeroSocket = { ...informeFormateado, contenidoHtml: '', contenidoCargado: false };
         io.emit('CAMPO_INFORME_SEMANAL_UPDATE', {
           accion: tipoAccion || 'REVISION_DELEGADO',
-          informe: informeFormateado,
+          informe: informeLigeroSocket,
           estado: estadoFinal,
           comentarioDelegado: nuevaRevision.comentario,
           timestamp: Date.now()
@@ -8357,43 +8359,62 @@ class CampoController {
   async getBootstrapGerencial(req, res) {
     try {
       const fecha = req.query.fecha || '';
-      // Ejecutar en 3 lotes controlados para no saturar el pool de Prisma (connection_limit=8 en Render)
-      const [comerciales, tracking, panel] = await Promise.all([
-        this.invokeInternal(this.getComercialesEnCampo, req, {}),
-        this.invokeInternal(this.getUltimasUbicaciones, req, {}),
-        this.invokeInternal(this.getPanelOperativo, req, {})
-      ]);
+      const inflightKey = `${req.user?.id || 'anon'}:${fecha}`;
+      if (!this._bootstrapGerencialInFlight) {
+        this._bootstrapGerencialInFlight = new Map();
+      }
+      if (this._bootstrapGerencialInFlight.has(inflightKey)) {
+        const sharedPayload = await this._bootstrapGerencialInFlight.get(inflightKey);
+        return res.json(sharedPayload);
+      }
 
-      const [actividades, rutas, visitas, historialVisitas] = await Promise.all([
-        this.invokeInternal(this.getActividades, req, {}),
-        this.invokeInternal(this.getRutasAsignadas, req, {}),
-        this.invokeInternal(this.getAgenda, req, fecha ? { fecha } : {}),
-        this.invokeInternal(this.getHistorialVisitas, req, {})
-      ]);
+      const workPromise = (async () => {
+        // Ejecutar en 3 lotes controlados para no saturar el pool de Prisma (connection_limit=8 en Render)
+        const [comerciales, tracking, panel] = await Promise.all([
+          this.invokeInternal(this.getComercialesEnCampo, req, {}),
+          this.invokeInternal(this.getUltimasUbicaciones, req, {}),
+          this.invokeInternal(this.getPanelOperativo, req, {})
+        ]);
 
-      const [cotizaciones, ventas, clientes, novedades, informesSemanales] = await Promise.all([
-        this.invokeInternal(this.getCotizacionesExternas, req, {}),
-        this.invokeInternal(this.getVentasExternas, req, {}),
-        this.invokeInternal(this.getClientesExternos, req, {}),
-        this.invokeInternal(this.getNovedadesComercial, req, {}),
-        this.invokeInternal(this.getInformesSemanales, req, { resumen: '1' })
-      ]);
+        const [actividades, rutas, visitas, historialVisitas] = await Promise.all([
+          this.invokeInternal(this.getActividades, req, {}),
+          this.invokeInternal(this.getRutasAsignadas, req, {}),
+          this.invokeInternal(this.getAgenda, req, fecha ? { fecha } : {}),
+          this.invokeInternal(this.getHistorialVisitas, req, {})
+        ]);
 
-      return res.json({
-        success: true,
-        comerciales,
-        tracking,
-        panel,
-        actividades,
-        rutas,
-        visitas,
-        historialVisitas,
-        cotizaciones,
-        ventas,
-        clientes,
-        novedades,
-        informesSemanales
-      });
+        const [cotizaciones, ventas, clientes, novedades, informesSemanales] = await Promise.all([
+          this.invokeInternal(this.getCotizacionesExternas, req, {}),
+          this.invokeInternal(this.getVentasExternas, req, {}),
+          this.invokeInternal(this.getClientesExternos, req, {}),
+          this.invokeInternal(this.getNovedadesComercial, req, {}),
+          this.invokeInternal(this.getInformesSemanales, req, { resumen: '1' })
+        ]);
+
+        return {
+          success: true,
+          comerciales,
+          tracking,
+          panel,
+          actividades,
+          rutas,
+          visitas,
+          historialVisitas,
+          cotizaciones,
+          ventas,
+          clientes,
+          novedades,
+          informesSemanales
+        };
+      })();
+
+      this._bootstrapGerencialInFlight.set(inflightKey, workPromise);
+      try {
+        const payload = await workPromise;
+        return res.json(payload);
+      } finally {
+        this._bootstrapGerencialInFlight.delete(inflightKey);
+      }
     } catch (err) {
       console.error('[getBootstrapGerencial Error]:', err);
       return res.status(500).json({ error: err.message || 'Error en bootstrap gerencial.' });

@@ -7,6 +7,7 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends openssl ca-c
 WORKDIR /app
 
 ENV NODE_ENV=production
+ENV NODE_OPTIONS="--max-old-space-size=384"
 
 # Instalar dependencias de producción
 COPY package*.json ./
@@ -24,4 +25,4 @@ RUN mkdir -p /app/data /app/temp_video_cache /app/src/public/uploads
 
 EXPOSE 5000
 
-CMD ["node", "src/index.js"]
+CMD ["node", "--max-old-space-size=384", "src/index.js"]
