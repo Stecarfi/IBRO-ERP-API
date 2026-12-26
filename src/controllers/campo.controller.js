@@ -7747,6 +7747,15 @@ class CampoController {
       ? act.comentarios.filter(c => c && c.tipoRegistro === 'REVISION_DELEGADO')
       : (Array.isArray(rawMeta.historialRevisiones) ? rawMeta.historialRevisiones : []);
     const ultimaRev = revisiones.length > 0 ? revisiones[revisiones.length - 1] : null;
+    const revRecepcion = revisiones.find(c =>
+      c && (c.accion === 'RECEPCION' || c.estado === 'Recibido')
+    ) || null;
+    const recepcionConfirmada = Boolean(
+      revRecepcion ||
+      ['Recibido', 'Con Observaciones', 'En Revisión', 'En Corrección', 'Aprobado'].includes(act.estado)
+    );
+    const fechaRecepcion = revRecepcion?.fecha || (recepcionConfirmada ? (revisiones[0]?.fecha || rawMeta.fechaRecepcion || null) : null);
+    const recibidoPorNombre = revRecepcion?.delegadoNombre || (recepcionConfirmada ? (revisiones[0]?.delegadoNombre || rawMeta.revisadoPorNombre || '') : '');
     const asesorNombre = act.usuario
       ? (`${act.usuario.nombre || ''} ${act.usuario.apellido || ''}`.trim() || act.usuario.user)
       : (rawMeta.asesorNombre || 'Asesor Comercial');
@@ -7764,6 +7773,10 @@ class CampoController {
       fechaFin: rawMeta.fechaFin || getFechaColombia(act.fechaProgramada || act.createdAt),
       semanaTexto: rawMeta.semanaTexto || `${rawMeta.fechaInicio || ''} al ${rawMeta.fechaFin || ''}`,
       estado: act.estado || 'Borrador',
+      recepcionConfirmada,
+      fechaRecepcion,
+      recibidoPorNombre,
+      totalComentarios: revisiones.length,
       contenidoHtml: act.descripcion || '',
       resumenEjecutivo: rawMeta.resumenEjecutivo || '',
       kpisSemana: rawMeta.kpisSemana || {},
@@ -7978,16 +7991,23 @@ class CampoController {
   }
 
   /**
-   * Permite al Delegado de Gerencia aprobar, solicitar corrección o comentar el Informe Semanal
+   * Permite al Delegado de Gerencia confirmar recepción, registrar comentarios/observaciones,
+   * solicitar corrección o aprobar el Informe Semanal.
    */
   async revisarInformeSemanal(req, res) {
     try {
       if (!this.esDelegado(req.user)) {
-        return res.status(403).json({ error: 'Solo el Delegado de Gerencia puede aprobar o calificar informes semanales.' });
+        return res.status(403).json({ error: 'Solo el Delegado de Gerencia puede gestionar o calificar informes semanales.' });
       }
 
       const { id } = req.params;
-      const { estado = 'Aprobado', comentarioDelegado = '' } = req.body || {};
+      const {
+        estado: reqEstado,
+        accion: reqAccion = '',
+        comentarioDelegado = '',
+        observacion = '',
+        mantenerEstado = false
+      } = req.body || {};
 
       const existente = await prisma.actividadCampo.findUnique({
         where: { id: String(id) },
@@ -8000,21 +8020,55 @@ class CampoController {
         return res.status(404).json({ error: 'Informe semanal no encontrado.' });
       }
 
+      const accionNorm = String(reqAccion || '').trim().toUpperCase();
+      const textoIngresado = String(comentarioDelegado || observacion || '').trim();
+
+      let estadoFinal = reqEstado || existente.estado || 'Recibido';
+      let tipoAccion = accionNorm;
+
+      if (accionNorm === 'RECEPCION' || reqEstado === 'Recibido') {
+        tipoAccion = 'RECEPCION';
+        estadoFinal = existente.estado === 'Aprobado' ? 'Aprobado' : 'Recibido';
+      } else if (accionNorm === 'COMENTARIO' || accionNorm === 'OBSERVACION' || reqEstado === 'Con Observaciones') {
+        tipoAccion = accionNorm === 'COMENTARIO' ? 'COMENTARIO' : 'OBSERVACION';
+        if (!textoIngresado) {
+          return res.status(400).json({ error: 'Escriba el comentario u observación antes de registrar.' });
+        }
+        estadoFinal = mantenerEstado
+          ? (existente.estado === 'Enviado al Delegado' || existente.estado === 'Radicado' ? 'Recibido' : existente.estado)
+          : (existente.estado === 'Aprobado' ? 'Aprobado' : 'Con Observaciones');
+      } else if (reqEstado === 'En Corrección' || accionNorm === 'CORRECCION') {
+        tipoAccion = 'CORRECCION';
+        estadoFinal = 'En Corrección';
+      } else if (reqEstado === 'Aprobado' || accionNorm === 'APROBACION') {
+        tipoAccion = 'APROBACION';
+        estadoFinal = 'Aprobado';
+      }
+
+      const comentarioPorDefecto = tipoAccion === 'RECEPCION'
+        ? 'Recepción del informe confirmada oficialmente por el Delegado de Gerencia.'
+        : tipoAccion === 'APROBACION'
+          ? 'Informe semanal revisado y aprobado satisfactoriamente por el Delegado de Gerencia.'
+          : tipoAccion === 'CORRECCION'
+            ? 'Por favor complementar o ajustar la información indicada por Control Gerencial.'
+            : 'Observación registrada por el Delegado de Gerencia.';
+
       const delegadoNombre = `${req.user.nombre || ''} ${req.user.apellido || ''}`.trim() || req.user.user || 'Delegado de Gerencia';
       const prevComentarios = Array.isArray(existente.comentarios) ? [...existente.comentarios] : [];
       const nuevaRevision = {
         tipoRegistro: 'REVISION_DELEGADO',
+        accion: tipoAccion || 'REVISION',
         fecha: new Date().toISOString(),
         delegadoId: req.user.id,
         delegadoNombre,
-        estado,
-        comentario: String(comentarioDelegado || (estado === 'Aprobado' ? 'Informe semanal revisado y aprobado satisfactoriamente.' : 'Observación de revisión del Delegado.')).trim()
+        estado: estadoFinal,
+        comentario: textoIngresado || comentarioPorDefecto
       };
 
       const actualizado = await prisma.actividadCampo.update({
         where: { id: String(id) },
         data: {
-          estado,
+          estado: estadoFinal,
           comentarios: [...prevComentarios, nuevaRevision]
         },
         include: {
@@ -8024,14 +8078,22 @@ class CampoController {
 
       const informeFormateado = this.formatearRegistroInformeSemanal(actualizado);
 
+      const tituloNotif = tipoAccion === 'RECEPCION'
+        ? `📥 Recepción confirmada del Informe ${existente.codigo}`
+        : (tipoAccion === 'COMENTARIO' || tipoAccion === 'OBSERVACION')
+          ? `💬 Nueva observación en Informe ${existente.codigo}`
+          : tipoAccion === 'APROBACION'
+            ? `✅ Informe ${existente.codigo} Aprobado`
+            : `⚠️ Revisión de Informe ${existente.codigo}: ${estadoFinal}`;
+
       // Notificar al asesor comercial dueño del informe
       try {
         await prisma.notificacion.create({
           data: {
             id: `NOTIF-REV-INF-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
             paraId: existente.usuarioId,
-            titulo: `📋 Revisión de Informe Semanal ${existente.codigo}: ${estado}`,
-            mensaje: `El Delegado de Gerencia (${delegadoNombre}) marcó su informe como "${estado}": "${nuevaRevision.comentario}"`,
+            titulo: tituloNotif,
+            mensaje: `El Delegado de Gerencia (${delegadoNombre}) registró [${estadoFinal}]: "${nuevaRevision.comentario}"`,
             de: delegadoNombre,
             tipo: 'revision_informe_semanal',
             fecha: new Date(),
@@ -8044,23 +8106,36 @@ class CampoController {
       const io = req.app?.get ? req.app.get('io') : null;
       if (io) {
         io.emit('CAMPO_INFORME_SEMANAL_UPDATE', {
-          accion: 'REVISION_DELEGADO',
+          accion: tipoAccion || 'REVISION_DELEGADO',
           informe: informeFormateado,
-          estado,
+          estado: estadoFinal,
           comentarioDelegado: nuevaRevision.comentario,
           timestamp: Date.now()
         });
         io.emit('db_update', { type: 'CAMPO_INFORME_SEMANAL_UPDATE', timestamp: Date.now() });
       }
 
+      await this.registrarAuditoria(req.user.id, `CAMPO_INFORME_${tipoAccion || 'REVISION'}`, {
+        informeId: existente.id,
+        codigo: existente.codigo,
+        estado: estadoFinal,
+        comentario: nuevaRevision.comentario
+      });
+
+      const msgRespuesta = tipoAccion === 'RECEPCION'
+        ? `Recepción del informe ${existente.codigo} confirmada exitosamente.`
+        : (tipoAccion === 'COMENTARIO' || tipoAccion === 'OBSERVACION')
+          ? `Comentario / observación registrado y notificado al asesor en ${existente.codigo}.`
+          : `Informe ${existente.codigo} actualizado a estado "${estadoFinal}".`;
+
       res.json({
         success: true,
-        message: `Informe semanal ${existente.codigo} actualizado a estado "${estado}".`,
+        message: msgRespuesta,
         informe: informeFormateado
       });
     } catch (err) {
       console.error('[revisarInformeSemanal Error]:', err);
-      res.status(500).json({ error: err.message || 'Error al registrar revisión del informe semanal.' });
+      res.status(500).json({ error: err.message || 'Error al registrar gestión del informe semanal.' });
     }
   }
 
@@ -8220,11 +8295,12 @@ class CampoController {
         this.invokeInternal(this.getHistorialVisitas, req, {})
       ]);
 
-      const [cotizaciones, ventas, clientes, novedades] = await Promise.all([
+      const [cotizaciones, ventas, clientes, novedades, informesSemanales] = await Promise.all([
         this.invokeInternal(this.getCotizacionesExternas, req, {}),
         this.invokeInternal(this.getVentasExternas, req, {}),
         this.invokeInternal(this.getClientesExternos, req, {}),
-        this.invokeInternal(this.getNovedadesComercial, req, {})
+        this.invokeInternal(this.getNovedadesComercial, req, {}),
+        this.invokeInternal(this.getInformesSemanales, req, {})
       ]);
 
       return res.json({
@@ -8239,7 +8315,8 @@ class CampoController {
         cotizaciones,
         ventas,
         clientes,
-        novedades
+        novedades,
+        informesSemanales
       });
     } catch (err) {
       console.error('[getBootstrapGerencial Error]:', err);
