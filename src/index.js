@@ -5876,7 +5876,9 @@ app.get('/api/health', async (req, res) => {
       memory: {
         rssMB: Math.round(mem.rss / 1024 / 1024),
         heapUsedMB: Math.round(mem.heapUsed / 1024 / 1024),
-        heapTotalMB: Math.round(mem.heapTotal / 1024 / 1024)
+        heapTotalMB: Math.round(mem.heapTotal / 1024 / 1024),
+        externalMB: Math.round(mem.external / 1024 / 1024),
+        arrayBuffersMB: Math.round((mem.arrayBuffers || 0) / 1024 / 1024)
       }
     });
   } catch (err) {

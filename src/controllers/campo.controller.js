@@ -994,7 +994,7 @@ class CampoController {
       const { id } = req.params;
       await prisma.novedadDelegadoCampo.delete({ where: { id } });
 
-      await this.registrarAuditoria(req.user.id, 'CAMPO_NOVEDAD_ELIMINADA', { novedadId: id }, null, req);
+      this.registrarAuditoria(req.user.id, 'CAMPO_NOVEDAD_ELIMINADA', { novedadId: id }, null, req).catch(() => {});
 
       const io = req.app?.get ? req.app.get('io') : null;
       if (io) {
@@ -1649,7 +1649,7 @@ class CampoController {
 
       await prisma.actividadCampo.delete({ where: { id } });
 
-      await this.registrarAuditoria(req.user.id, 'CAMPO_ACTIVIDAD_ELIMINADA', { actividadId: id });
+      this.registrarAuditoria(req.user.id, 'CAMPO_ACTIVIDAD_ELIMINADA', { actividadId: id }).catch(() => {});
 
       const io = req.app ? req.app.get('io') : null;
       if (io) {
@@ -6855,10 +6855,10 @@ class CampoController {
       await prisma.seguimientoCampo.deleteMany({ where: { visitaId: id } }).catch(() => {});
       await prisma.visitaCampo.delete({ where: { id } });
 
-      await this.registrarAuditoria(req.user.id, 'CAMPO_VISITA_ELIMINADA', {
+      this.registrarAuditoria(req.user.id, 'CAMPO_VISITA_ELIMINADA', {
         id,
         codigo: visita.codigo
-      });
+      }).catch(() => {});
 
       const io = req.app?.get ? req.app.get('io') : null;
       if (io) {
@@ -7945,7 +7945,10 @@ class CampoController {
 
       let registro;
       if (id) {
-        const existente = await prisma.actividadCampo.findUnique({ where: { id: String(id) } });
+        const existente = await prisma.actividadCampo.findUnique({
+        where: { id: String(id) },
+        select: { id: true, usuarioId: true, codigo: true }
+      });
         if (!existente) {
           return res.status(404).json({ error: 'Informe semanal no encontrado.' });
         }
@@ -8231,7 +8234,10 @@ class CampoController {
   async eliminarInformeSemanal(req, res) {
     try {
       const { id } = req.params;
-      const existente = await prisma.actividadCampo.findUnique({ where: { id: String(id) } });
+      const existente = await prisma.actividadCampo.findUnique({
+        where: { id: String(id) },
+        select: { id: true, usuarioId: true, codigo: true }
+      });
       if (!existente) {
         return res.status(404).json({ error: 'Informe semanal no encontrado.' });
       }

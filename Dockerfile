@@ -1,13 +1,15 @@
 FROM node:20-slim
 
-# OpenSSL requerido por Prisma Client en Linux
-RUN apt-get update -y && apt-get install -y --no-install-recommends openssl ca-certificates \
+# OpenSSL requerido por Prisma Client en Linux + libjemalloc2 para devolver memoria nativa al SO (evita pico de 500MB RSS en Render)
+RUN apt-get update -y && apt-get install -y --no-install-recommends openssl ca-certificates libjemalloc2 \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 ENV NODE_ENV=production
-ENV NODE_OPTIONS="--max-old-space-size=384"
+ENV MALLOC_ARENA_MAX=2
+ENV MALLOC_CONF="background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000"
+ENV NODE_OPTIONS="--max-old-space-size=256"
 
 # Instalar dependencias de producción
 COPY package*.json ./
@@ -25,4 +27,4 @@ RUN mkdir -p /app/data /app/temp_video_cache /app/src/public/uploads
 
 EXPOSE 5000
 
-CMD ["node", "--max-old-space-size=384", "src/index.js"]
+CMD ["sh", "-c", "JEMALLOC=$(find /usr/lib -name 'libjemalloc.so.2' 2>/dev/null | head -n 1); if [ -n \"$JEMALLOC\" ]; then export LD_PRELOAD=\"$JEMALLOC\"; fi; exec node --max-old-space-size=256 src/index.js"]
