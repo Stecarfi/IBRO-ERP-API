@@ -5393,7 +5393,7 @@ io = new Server(server, {
   },
   pingInterval: 25000,
   pingTimeout: 20000,
-  transports: ['websocket', 'polling']
+  transports: ['polling', 'websocket']
 });
 app.set('io', io);
 

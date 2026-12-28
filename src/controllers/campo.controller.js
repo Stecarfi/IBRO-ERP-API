@@ -8428,32 +8428,36 @@ class CampoController {
       if (!this._bootstrapComercialInFlight) {
         this._bootstrapComercialInFlight = new Map();
       }
+      if (!this._bootstrapComercialCache) {
+        this._bootstrapComercialCache = new Map();
+      }
+      const cachedBoot = this._bootstrapComercialCache.get(inflightKey);
+      if (cachedBoot && (Date.now() - cachedBoot.ts) < 15000) {
+        return res.json(cachedBoot.payload);
+      }
       if (this._bootstrapComercialInFlight.has(inflightKey)) {
         const sharedPayload = await this._bootstrapComercialInFlight.get(inflightKey);
         return res.json(sharedPayload);
       }
 
       const workPromise = (async () => {
-        // Ejecutar en 3 lotes rápidos (getMovimientosDia en modo ligero=1 ahorra 16 consultas redundantes)
-        const [jornada, movimientoActivo, clasificaciones, actividades, ventas] = await Promise.all([
-          this.invokeInternal(this.getJornadaActiva, req, {}),
-          this.invokeInternal(this.getMovimientoActivo, req, {}),
-          this.invokeInternal(this.getClasificaciones, req, {}),
-          this.invokeInternal(this.getActividades, req, uidQuery),
-          this.invokeInternal(this.getVentasExternas, req, uidQuery)
+        // Ejecutar en 2 lotes acotados (máx. 7s por subconsulta -> <=14s total, siempre bajo el timeout de proxy de Render)
+        const [jornada, movimientoActivo, clasificaciones, actividades, ventas, clientes] = await Promise.all([
+          this.invokeInternal(this.getJornadaActiva, req, {}, 7000),
+          this.invokeInternal(this.getMovimientoActivo, req, {}, 7000),
+          this.invokeInternal(this.getClasificaciones, req, {}, 7000),
+          this.invokeInternal(this.getActividades, req, uidQuery, 7000),
+          this.invokeInternal(this.getVentasExternas, req, uidQuery, 7000),
+          this.invokeInternal(this.getClientesExternos, req, uidQuery, 7000)
         ]);
 
-        const [clientes, visitas, seguimientos, rutas] = await Promise.all([
-          this.invokeInternal(this.getClientesExternos, req, uidQuery),
-          this.invokeInternal(this.getAgenda, req, { fecha: fechaVisitas, ...uidQuery }),
-          this.invokeInternal(this.getSeguimientos, req, uidQuery),
-          this.invokeInternal(this.getRutasAsignadas, req, uidQuery)
-        ]);
-
-        const [movimientos, panelGerencial, resumenPeriodo] = await Promise.all([
-          this.invokeInternal(this.getMovimientosDia, req, { fecha: fechaRuta, ligero: '1', ...uidQuery }),
-          this.invokeInternal(this.getPanelGerencialMovimientos, req, { fecha: fechaRuta }),
-          this.invokeInternal(this.getResumenPeriodoComercial, req, { periodo, ...uidQuery })
+        const [visitas, seguimientos, rutas, movimientos, panelGerencial, resumenPeriodo] = await Promise.all([
+          this.invokeInternal(this.getAgenda, req, { fecha: fechaVisitas, ...uidQuery }, 7000),
+          this.invokeInternal(this.getSeguimientos, req, uidQuery, 7000),
+          this.invokeInternal(this.getRutasAsignadas, req, uidQuery, 7000),
+          this.invokeInternal(this.getMovimientosDia, req, { fecha: fechaRuta, ligero: '1', ...uidQuery }, 7000),
+          this.invokeInternal(this.getPanelGerencialMovimientos, req, { fecha: fechaRuta }, 7000),
+          this.invokeInternal(this.getResumenPeriodoComercial, req, { periodo, ...uidQuery }, 7000)
         ]);
 
         return {
@@ -8476,6 +8480,11 @@ class CampoController {
       this._bootstrapComercialInFlight.set(inflightKey, workPromise);
       try {
         const payload = await workPromise;
+        this._bootstrapComercialCache.set(inflightKey, { ts: Date.now(), payload });
+        if (this._bootstrapComercialCache.size > 40) {
+          const oldestKey = this._bootstrapComercialCache.keys().next().value;
+          this._bootstrapComercialCache.delete(oldestKey);
+        }
         return res.json(payload);
       } finally {
         this._bootstrapComercialInFlight.delete(inflightKey);
@@ -8498,32 +8507,39 @@ class CampoController {
       if (!this._bootstrapGerencialInFlight) {
         this._bootstrapGerencialInFlight = new Map();
       }
+      if (!this._bootstrapGerencialCache) {
+        this._bootstrapGerencialCache = new Map();
+      }
+      const cachedGer = this._bootstrapGerencialCache.get(inflightKey);
+      if (cachedGer && (Date.now() - cachedGer.ts) < 15000) {
+        return res.json(cachedGer.payload);
+      }
       if (this._bootstrapGerencialInFlight.has(inflightKey)) {
         const sharedPayload = await this._bootstrapGerencialInFlight.get(inflightKey);
         return res.json(sharedPayload);
       }
 
       const workPromise = (async () => {
-        // Ejecutar en 3 lotes controlados para no saturar el pool de Prisma (connection_limit=8 en Render)
+        // Ejecutar en 3 lotes rápidos con límite de 7s por subconsulta (máx. ~21s, bajo el timeout de Render)
         const [comerciales, tracking, panel] = await Promise.all([
-          this.invokeInternal(this.getComercialesEnCampo, req, {}),
-          this.invokeInternal(this.getUltimasUbicaciones, req, {}),
-          this.invokeInternal(this.getPanelOperativo, req, {})
+          this.invokeInternal(this.getComercialesEnCampo, req, {}, 7000),
+          this.invokeInternal(this.getUltimasUbicaciones, req, {}, 7000),
+          this.invokeInternal(this.getPanelOperativo, req, {}, 7000)
         ]);
 
         const [actividades, rutas, visitas, historialVisitas] = await Promise.all([
-          this.invokeInternal(this.getActividades, req, {}),
-          this.invokeInternal(this.getRutasAsignadas, req, {}),
-          this.invokeInternal(this.getAgenda, req, fecha ? { fecha } : {}),
-          this.invokeInternal(this.getHistorialVisitas, req, {})
+          this.invokeInternal(this.getActividades, req, {}, 7000),
+          this.invokeInternal(this.getRutasAsignadas, req, {}, 7000),
+          this.invokeInternal(this.getAgenda, req, fecha ? { fecha } : {}, 7000),
+          this.invokeInternal(this.getHistorialVisitas, req, {}, 7000)
         ]);
 
         const [cotizaciones, ventas, clientes, novedades, informesSemanales] = await Promise.all([
-          this.invokeInternal(this.getCotizacionesExternas, req, {}),
-          this.invokeInternal(this.getVentasExternas, req, {}),
-          this.invokeInternal(this.getClientesExternos, req, {}),
-          this.invokeInternal(this.getNovedadesComercial, req, {}),
-          this.invokeInternal(this.getInformesSemanales, req, { resumen: '1' })
+          this.invokeInternal(this.getCotizacionesExternas, req, {}, 7000),
+          this.invokeInternal(this.getVentasExternas, req, {}, 7000),
+          this.invokeInternal(this.getClientesExternos, req, {}, 7000),
+          this.invokeInternal(this.getNovedadesComercial, req, {}, 7000),
+          this.invokeInternal(this.getInformesSemanales, req, { resumen: '1' }, 7000)
         ]);
 
         return {
@@ -8546,6 +8562,11 @@ class CampoController {
       this._bootstrapGerencialInFlight.set(inflightKey, workPromise);
       try {
         const payload = await workPromise;
+        this._bootstrapGerencialCache.set(inflightKey, { ts: Date.now(), payload });
+        if (this._bootstrapGerencialCache.size > 30) {
+          const oldestKey = this._bootstrapGerencialCache.keys().next().value;
+          this._bootstrapGerencialCache.delete(oldestKey);
+        }
         return res.json(payload);
       } finally {
         this._bootstrapGerencialInFlight.delete(inflightKey);
