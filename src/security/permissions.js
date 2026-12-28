@@ -193,7 +193,7 @@ function canWriteCollection(ctx, collection, op = 'upsert') {
   return { allowed: false, reason: `el rol no tiene acceso a los módulos [${modules.join(', ')}]` };
 }
 
-const SUPERVISOR_TITLE_REGEX = /delegad|gerent|director|directora|coordinador|supervisor|master|administrador/i;
+const SUPERVISOR_TITLE_REGEX = /delegad|gerent|director|directora|coordinador|supervisor|master|administrador|\badmin\b/i;
 
 /**
  * Fuente única de verdad para determinar si un usuario tiene rol de Supervisión / Delegado / Gerencia.
@@ -202,6 +202,7 @@ const SUPERVISOR_TITLE_REGEX = /delegad|gerent|director|directora|coordinador|su
 function isSupervisorOrDelegado(user, role = null) {
   if (!user || typeof user !== 'object') return false;
   if (isTruthyFlag(user.esDelegadoGerencia)) return true;
+  if (String(user.user || '').trim().toLowerCase() === 'admin') return true;
   const resolvedRole = role || (user.role && typeof user.role === 'object' ? user.role : null);
   const roleId = String(user.roleId || resolvedRole?.id || '');
   if (roleId === '1') return true;

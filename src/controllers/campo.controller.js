@@ -5562,12 +5562,13 @@ class CampoController {
 
   async getMovimientosDia(req, res) {
     try {
-      const { fecha, periodo, usuarioId, desde, hasta } = req.query || {};
+      const { fecha, periodo, usuarioId, desde, hasta, ligero } = req.query || {};
+      const esLigero = ligero === '1' || ligero === 'true';
       const esDel = this.esDelegado(req.user);
       const esGerencial = req.query?.modulo === 'control_gerencial' || req.headers?.['x-modulo'] === 'control_gerencial' || esDel;
       const targetUserId = esGerencial ? (usuarioId && usuarioId !== 'TODOS' ? usuarioId : null) : (usuarioId && usuarioId !== 'TODOS' ? usuarioId : req.user?.id);
 
-      const cacheKey = `${targetUserId || 'ALL'}|${periodo || ''}|${fecha || ''}|${desde || ''}|${hasta || ''}`;
+      const cacheKey = `${esLigero ? 'L' : 'F'}|${targetUserId || 'ALL'}|${periodo || ''}|${fecha || ''}|${desde || ''}|${hasta || ''}`;
       const useCoalescing = process.env.NODE_ENV !== 'test';
       if (useCoalescing) {
         const cached = _movimientosDiaCache.get(cacheKey);
@@ -5587,9 +5588,11 @@ class CampoController {
       const hoyColombia = getFechaColombia(ahora);
 
       let dataPresencia = null;
-      try {
-        dataPresencia = await auditoriaService.obtenerSesionesActivas(ahora);
-      } catch (ePres) {}
+      if (!esLigero) {
+        try {
+          dataPresencia = await auditoriaService.obtenerSesionesActivas(ahora);
+        } catch (ePres) {}
+      }
       const presenciaMap = new Map();
       (dataPresencia?.usuarios || []).forEach(p => {
         presenciaMap.set(String(p.id), p);
@@ -5695,10 +5698,12 @@ class CampoController {
         advisorColorMap[u.id] = i % 8;
       });
 
-      // 4. Obtener datos complementarios en 2 lotes controlados (evita agotar el pool de conexiones de Prisma en Render)
+      // 4. Obtener datos complementarios en 2 lotes controlados (en modo ligero solo devolvemos movimientos y resumen, ahorrando 10 consultas)
       const usuariosSet = new Set(usuariosCampoIds);
 
-      const [jornadas, ultimasJornadasHist, ultimosPings, pingsHoy, rutasActividadRaw] = await Promise.all([
+      const [jornadas, ultimasJornadasHist, ultimosPings, pingsHoy, rutasActividadRaw] = esLigero
+        ? [[], [], [], [], []]
+        : await Promise.all([
         prisma.jornadaLaboral.findMany({
           where: {
             usuarioId: targetUserId ? targetUserId : { in: usuariosCampoIds },
@@ -5755,7 +5760,9 @@ class CampoController {
         }).catch(() => [])
       ]);
 
-      const [paradasRutaRaw, pausasRaw, visitasRealesParaRutas, ventasCampoRaw, clientesCampoRaw] = await Promise.all([
+      const [paradasRutaRaw, pausasRaw, visitasRealesParaRutas, ventasCampoRaw, clientesCampoRaw] = esLigero
+        ? [[], [], [], [], []]
+        : await Promise.all([
         prisma.visitaCampo.findMany({
           where: {
             ...(targetUserId ? { usuarioId: targetUserId } : { usuarioId: { in: usuariosCampoIds } }),
@@ -8315,18 +8322,23 @@ class CampoController {
    * Helper interno para ejecutar controladores existentes y capturar su JSON
    * sin duplicar lógica de negocio ni permisos.
    */
-  async invokeInternal(handlerFn, baseReq, queryOverride = {}) {
+  async invokeInternal(handlerFn, baseReq, queryOverride = {}, timeoutMs = 12000) {
     return new Promise((resolve) => {
       let statusCode = 200;
       let resolved = false;
       const finish = (val) => {
         if (resolved) return;
         resolved = true;
+        clearTimeout(timer);
         if (statusCode >= 400) {
           console.warn(`[invokeInternal:${handlerFn?.name || 'handler'}] HTTP ${statusCode}:`, val?.error || val);
         }
         resolve(statusCode >= 200 && statusCode < 300 ? val : null);
       };
+      const timer = setTimeout(() => {
+        console.warn(`[invokeInternal:${handlerFn?.name || 'handler'}] Timeout >${timeoutMs}ms`);
+        finish(null);
+      }, timeoutMs);
       const fakeReq = {
         user: baseReq.user,
         headers: baseReq.headers,
@@ -8351,7 +8363,10 @@ class CampoController {
       };
       Promise.resolve()
         .then(() => handlerFn.call(this, fakeReq, fakeRes))
-        .catch(() => finish(null));
+        .catch((err) => {
+          console.warn(`[invokeInternal:${handlerFn?.name || 'handler'}] Error:`, err?.message || err);
+          finish(null);
+        });
     });
   }
 
@@ -8378,12 +8393,13 @@ class CampoController {
       }
 
       const workPromise = (async () => {
-        // Ejecutar en lotes escalonados para evitar picos simultáneos de RAM y conexiones en PostgreSQL/Render
-        const [jornada, movimientoActivo, clasificaciones, actividades] = await Promise.all([
+        // Ejecutar en 3 lotes rápidos (getMovimientosDia en modo ligero=1 ahorra 16 consultas redundantes)
+        const [jornada, movimientoActivo, clasificaciones, actividades, ventas] = await Promise.all([
           this.invokeInternal(this.getJornadaActiva, req, {}),
           this.invokeInternal(this.getMovimientoActivo, req, {}),
           this.invokeInternal(this.getClasificaciones, req, {}),
-          this.invokeInternal(this.getActividades, req, uidQuery)
+          this.invokeInternal(this.getActividades, req, uidQuery),
+          this.invokeInternal(this.getVentasExternas, req, uidQuery)
         ]);
 
         const [clientes, visitas, seguimientos, rutas] = await Promise.all([
@@ -8393,12 +8409,8 @@ class CampoController {
           this.invokeInternal(this.getRutasAsignadas, req, uidQuery)
         ]);
 
-        const [movimientos, ventas] = await Promise.all([
-          this.invokeInternal(this.getMovimientosDia, req, { fecha: fechaRuta, ...uidQuery }),
-          this.invokeInternal(this.getVentasExternas, req, uidQuery)
-        ]);
-
-        const [panelGerencial, resumenPeriodo] = await Promise.all([
+        const [movimientos, panelGerencial, resumenPeriodo] = await Promise.all([
+          this.invokeInternal(this.getMovimientosDia, req, { fecha: fechaRuta, ligero: '1', ...uidQuery }),
           this.invokeInternal(this.getPanelGerencialMovimientos, req, { fecha: fechaRuta }),
           this.invokeInternal(this.getResumenPeriodoComercial, req, { periodo, ...uidQuery })
         ]);
