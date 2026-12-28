@@ -98,6 +98,8 @@ app.use(cors({
   origin: corsOriginChecker.origin,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+  allowedHeaders: DEFAULT_CORS_HEADERS.split(',').map((h) => h.trim()),
+  exposedHeaders: ['X-Total-Count', 'X-Page', 'X-Limit', 'X-Total-Pages', 'Retry-After'],
   maxAge: 86400
 }));
 
@@ -179,7 +181,15 @@ const apiLimiter = rateLimit({
   max: parseInt(process.env.API_RATE_LIMIT_MAX, 10) || 4000, // límite amplio para múltiples equipos tras una misma IP corporativa
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Demasiadas peticiones detectadas (Anti-DDoS). Intente más tarde.' },
+  handler: (req, res) => {
+    const requestOrigin = req.headers?.origin;
+    if (requestOrigin && corsOriginChecker.isAllowed(requestOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.vary('Origin');
+    }
+    res.status(429).json({ error: 'Demasiadas peticiones detectadas (Anti-DDoS). Intente más tarde.' });
+  },
   skip: (req) => req.method === 'OPTIONS' || req.path.startsWith('/drive-stream/') || req.path.startsWith('/media/') || req.path === '/health'
 });
 app.use('/api/', apiLimiter);
@@ -5378,8 +5388,12 @@ io = new Server(server, {
   cors: {
     origin: corsOriginChecker.origin,
     credentials: true,
-    methods: ["GET", "POST"]
-  }
+    methods: ['GET', 'POST'],
+    allowedHeaders: DEFAULT_CORS_HEADERS.split(',').map((h) => h.trim())
+  },
+  pingInterval: 25000,
+  pingTimeout: 20000,
+  transports: ['websocket', 'polling']
 });
 app.set('io', io);
 
@@ -5603,6 +5617,186 @@ io.on('connection', (socket) => {
     if (payload && typeof payload.tabStatus === 'string') {
       socket.data.tabStatus = payload.tabStatus === 'SEGUNDO_PLANO' ? 'SEGUNDO_PLANO' : 'ACTIVA';
       broadcastOnlineUsers();
+    }
+  });
+
+  // Helper de request sintético para reutilizar auditoriaService con IP y User-Agent reales del socket
+  const buildSocketReq = () => ({
+    headers: socket.handshake?.headers || {},
+    ip: socket.handshake?.address || '127.0.0.1',
+    socket: { remoteAddress: socket.handshake?.address || '127.0.0.1' }
+  });
+
+  // 📡 Telemetría de presencia en tiempo real por WebSocket (elimina ráfagas HTTP POST /api/auditoria/heartbeat)
+  socket.on('telemetry:heartbeat', async (payload = {}) => {
+    const auth = socket.data?.authUser;
+    if (!auth?.id) return;
+    socket.data.lastSeenAt = Date.now();
+    if (payload?.tabStatus) {
+      socket.data.tabStatus = payload.tabStatus === 'MINIMIZADA' || payload.tabStatus === 'SEGUNDO_PLANO' ? 'SEGUNDO_PLANO' : 'ACTIVA';
+    }
+    try {
+      const result = await auditoriaService.procesarHeartbeat(buildSocketReq(), {
+        userId: auth.id,
+        userLogin: auth.user,
+        sessionId: payload.sessionId || null,
+        tabStatus: payload.tabStatus || 'ACTIVA',
+        elapsedActiveSeconds: payload.elapsedActiveSeconds || 0,
+        elapsedIdleSeconds: payload.elapsedIdleSeconds || 0,
+        currentModule: payload.currentModule || 'General'
+      });
+      io.emit('presencia_heartbeat', {
+        userId: auth.id,
+        userLogin: auth.user,
+        estado: result.estado,
+        tabStatus: payload.tabStatus || 'ACTIVA',
+        fecha: result.fecha
+      });
+    } catch (e) {
+      console.warn('[Socket telemetry:heartbeat]', e?.message || e);
+    }
+  });
+
+  // 📡 Eventos auditables en tiempo real por WebSocket (elimina ráfagas HTTP POST /api/auditoria/evento)
+  socket.on('telemetry:event', async (payload = {}) => {
+    const auth = socket.data?.authUser;
+    if (!auth?.id) return;
+    socket.data.lastSeenAt = Date.now();
+    try {
+      const result = await auditoriaService.registrarEvento(buildSocketReq(), {
+        userId: auth.id,
+        userLogin: auth.user,
+        action: payload.action || 'ACCION',
+        modulo: payload.modulo || 'General',
+        recordDetails: payload.recordDetails || '',
+        metadata: payload.metadata || null,
+        sessionId: payload.sessionId || null,
+        tabStatus: payload.tabStatus || 'ACTIVA',
+        elapsedActiveSeconds: payload.elapsedActiveSeconds || 0,
+        elapsedIdleSeconds: payload.elapsedIdleSeconds || 0
+      });
+      io.emit('auditoria_live_event', {
+        userId: auth.id,
+        userLogin: auth.user,
+        action: payload.action,
+        modulo: payload.modulo,
+        estado: result.estado,
+        fecha: result.fecha
+      });
+    } catch (e) {
+      console.warn('[Socket telemetry:event]', e?.message || e);
+    }
+  });
+
+  // 📍 Ubicación GPS en tiempo real por WebSocket (elimina ráfagas HTTP POST /api/location/update)
+  socket.on('location:update', async (payload = {}) => {
+    const auth = socket.data?.authUser;
+    if (!auth?.id) return;
+    if (String(auth.id) === '1' || String(auth.user || '').trim().toLowerCase() === 'admin') return;
+    const parsedLat = parseFloat(payload.lat);
+    const parsedLng = parseFloat(payload.lng);
+    const parsedPrecision = payload.precision !== undefined && payload.precision !== null && payload.precision !== '' ? parseFloat(payload.precision) : null;
+    if (isNaN(parsedLat) || isNaN(parsedLng) || parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180 || (parsedLat === 0 && parsedLng === 0)) return;
+    if (parsedPrecision !== null && Number.isFinite(parsedPrecision) && parsedPrecision > 10000) return;
+
+    try {
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      const fechaHoyCol = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now));
+      const startOfDayCol = new Date(`${fechaHoyCol}T05:00:00.000Z`);
+      const bateriaNum = payload.bateria !== undefined && payload.bateria !== null ? parseInt(payload.bateria, 10) : null;
+      const velocidadNum = payload.velocidad !== undefined && payload.velocidad !== null ? parseFloat(payload.velocidad) : 0;
+
+      const existingUser = await prisma.user.findUnique({
+        where: { id: String(auth.id) },
+        select: { id: true, user: true, lastLogin: true }
+      });
+      if (!existingUser) return;
+      const shouldSyncTodayLogin = !existingUser.lastLogin || new Date(existingUser.lastLogin) < startOfDayCol;
+
+      await prisma.user.update({
+        where: { id: existingUser.id },
+        data: {
+          isOnline: true,
+          lat: parsedLat,
+          lng: parsedLng,
+          lastLocationUpdate: now,
+          ...(shouldSyncTodayLogin ? { lastLogin: nowIso } : {})
+        }
+      });
+
+      try {
+        const jActiva = await prisma.jornadaLaboral.findFirst({
+          where: {
+            usuarioId: existingUser.id,
+            horaInicio: { gte: startOfDayCol },
+            horaFin: null,
+            estado: { in: ['Iniciada', 'En Pausa', 'En Ruta', 'Activa'] }
+          },
+          orderBy: { horaInicio: 'desc' }
+        });
+        if (jActiva) {
+          const ultimoPunto = await prisma.rastreoUbicacion.findFirst({
+            where: { usuarioId: existingUser.id, jornadaId: jActiva.id },
+            orderBy: { timestamp: 'desc' }
+          });
+          const elapsedMs = ultimoPunto?.timestamp ? (now - new Date(ultimoPunto.timestamp).getTime()) : Infinity;
+          const movedDeg = ultimoPunto
+            ? Math.max(Math.abs(parsedLat - Number(ultimoPunto.lat)), Math.abs(parsedLng - Number(ultimoPunto.lng)))
+            : Infinity;
+          if (elapsedMs >= 20000 || movedDeg >= 0.00015) {
+            await prisma.rastreoUbicacion.create({
+              data: {
+                usuarioId: existingUser.id,
+                jornadaId: jActiva.id,
+                lat: parsedLat,
+                lng: parsedLng,
+                precision: parsedPrecision,
+                velocidad: Number.isFinite(velocidadNum) ? velocidadNum : 0,
+                bateria: Number.isFinite(bateriaNum) ? bateriaNum : null,
+                esSimulado: false,
+                enMovimiento: (Number.isFinite(velocidadNum) ? velocidadNum : 0) > 6,
+                redTipo: 'Online',
+                timestamp: new Date(now),
+                sincronizadoEn: new Date(now)
+              }
+            }).catch(() => {});
+          }
+        }
+      } catch (_) {}
+
+      const locPayload = {
+        user: existingUser.user,
+        id: existingUser.id,
+        usuarioId: existingUser.id,
+        lat: parsedLat,
+        lng: parsedLng,
+        precision: parsedPrecision,
+        velocidad: Number.isFinite(velocidadNum) ? velocidadNum : 0,
+        bateria: Number.isFinite(bateriaNum) ? bateriaNum : null,
+        lastLocationUpdate: now,
+        timestamp: nowIso,
+        ubicacionHoy: true,
+        gpsReciente: true,
+        enLinea: true,
+        isOnline: true
+      };
+      io.emit('LOCATION_UPDATE', locPayload);
+      io.emit('CAMPO_TELEMETRIA_UPDATE', locPayload);
+    } catch (e) {
+      console.warn('[Socket location:update]', e?.message || e);
+    }
+  });
+
+  // 🛰️ Tracking de campo durante jornada activa por WebSocket (elimina POST /api/campo/tracking/ping)
+  socket.on('campo:tracking_ping', async (payload = {}) => {
+    const auth = socket.data?.authUser;
+    if (!auth?.id) return;
+    try {
+      const trackingService = require('./services/campo/tracking.service');
+      await trackingService.registrarPing(auth.id, payload, io);
+    } catch (e) {
+      console.warn('[Socket campo:tracking_ping]', e?.message || e);
     }
   });
 

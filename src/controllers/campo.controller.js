@@ -3088,6 +3088,26 @@ class CampoController {
     }
   }
 
+  applyPaginationHeaders(res, items, reqQuery = {}) {
+    const list = Array.isArray(items) ? items : [];
+    const total = list.length;
+    const rawPage = reqQuery?.page != null ? parseInt(reqQuery.page, 10) : null;
+    const rawLimit = reqQuery?.limit != null ? parseInt(reqQuery.limit, 10) : null;
+    const hasPagination = Number.isFinite(rawPage) && rawPage > 0;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : (hasPagination ? 25 : Math.max(total, 1));
+    const page = hasPagination ? rawPage : 1;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    if (res && typeof res.setHeader === 'function') {
+      res.setHeader('X-Total-Count', String(total));
+      res.setHeader('X-Page', String(page));
+      res.setHeader('X-Limit', String(limit));
+      res.setHeader('X-Total-Pages', String(totalPages));
+    }
+    if (!hasPagination) return list;
+    const start = (page - 1) * limit;
+    return list.slice(start, start + limit);
+  }
+
   async getClientesExternos(req, res) {
     try {
       const { etapa, tipo, clasificacion, search, usuarioId } = req.query;
@@ -3101,7 +3121,7 @@ class CampoController {
         search,
         esDelegado: esDel
       });
-      res.json(data);
+      res.json(this.applyPaginationHeaders(res, data, req.query));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -3342,7 +3362,7 @@ class CampoController {
         estado,
         esDelegado: esDel
       });
-      res.json(data);
+      res.json(this.applyPaginationHeaders(res, data, req.query));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -3466,7 +3486,7 @@ class CampoController {
         clienteExternoId,
         esDelegado: esDel
       });
-      res.json(data);
+      res.json(this.applyPaginationHeaders(res, data, req.query));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -3562,7 +3582,7 @@ class CampoController {
         filtros.usuarioId = req.user.id;
       }
       const visitas = await visitasService.getHistorialVisitas(filtros);
-      res.json(visitas);
+      res.json(this.applyPaginationHeaders(res, visitas, req.query));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -7903,15 +7923,36 @@ class CampoController {
         selectFields.descripcion = true;
       }
 
-      const registros = await prisma.actividadCampo.findMany({
-        where,
-        select: selectFields,
-        orderBy: { createdAt: 'desc' },
-        take: 100
-      });
+      const rawPage = req.query?.page != null ? parseInt(req.query.page, 10) : 1;
+      const rawLimit = req.query?.limit != null ? parseInt(req.query.limit, 10) : 50;
+      const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 50;
+
+      const [total, registros] = await Promise.all([
+        prisma.actividadCampo.count({ where }),
+        prisma.actividadCampo.findMany({
+          where,
+          select: selectFields,
+          orderBy: { createdAt: 'desc' },
+          skip: (page - 1) * limit,
+          take: limit
+        })
+      ]);
+
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      if (res && typeof res.setHeader === 'function') {
+        res.setHeader('X-Total-Count', String(total));
+        res.setHeader('X-Page', String(page));
+        res.setHeader('X-Limit', String(limit));
+        res.setHeader('X-Total-Pages', String(totalPages));
+      }
 
       const informes = registros.map(r => this.formatearRegistroInformeSemanal(r, { incluirHtml: !soloResumen }));
-      res.json({ success: true, informes });
+      res.json({
+        success: true,
+        informes,
+        pagination: { page, limit, total, totalPages }
+      });
     } catch (err) {
       console.error('[getInformesSemanales Error]:', err);
       res.status(500).json({ error: err.message || 'Error al listar informes semanales.' });
