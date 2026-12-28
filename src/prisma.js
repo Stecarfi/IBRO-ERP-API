@@ -14,7 +14,7 @@ if (databaseUrl) {
   }
   if (!databaseUrl.includes('connection_limit=')) {
     const separator = databaseUrl.includes('?') ? '&' : '?';
-    databaseUrl += `${separator}connection_limit=5`;
+    databaseUrl += `${separator}connection_limit=10`;
   }
   if (!databaseUrl.includes('pool_timeout=')) {
     const separator = databaseUrl.includes('?') ? '&' : '?';

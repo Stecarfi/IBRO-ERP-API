@@ -8316,49 +8316,62 @@ class CampoController {
       const periodo = req.query.periodo || 'hoy';
       const uidQuery = usuarioId ? { usuarioId } : {};
 
-      const [
-        jornada,
-        clientes,
-        visitas,
-        seguimientos,
-        rutas,
-        actividades,
-        clasificaciones,
-        movimientos,
-        movimientoActivo,
-        panelGerencial,
-        resumenPeriodo,
-        ventas
-      ] = await Promise.all([
-        this.invokeInternal(this.getJornadaActiva, req, {}),
-        this.invokeInternal(this.getClientesExternos, req, uidQuery),
-        this.invokeInternal(this.getAgenda, req, { fecha: fechaVisitas, ...uidQuery }),
-        this.invokeInternal(this.getSeguimientos, req, uidQuery),
-        this.invokeInternal(this.getRutasAsignadas, req, uidQuery),
-        this.invokeInternal(this.getActividades, req, uidQuery),
-        this.invokeInternal(this.getClasificaciones, req, {}),
-        this.invokeInternal(this.getMovimientosDia, req, { fecha: fechaRuta, ...uidQuery }),
-        this.invokeInternal(this.getMovimientoActivo, req, {}),
-        this.invokeInternal(this.getPanelGerencialMovimientos, req, { fecha: fechaRuta }),
-        this.invokeInternal(this.getResumenPeriodoComercial, req, { periodo, ...uidQuery }),
-        this.invokeInternal(this.getVentasExternas, req, uidQuery)
-      ]);
+      const inflightKey = `${req.user?.id || 'anon'}:${usuarioId}:${fechaVisitas}:${fechaRuta}:${periodo}`;
+      if (!this._bootstrapComercialInFlight) {
+        this._bootstrapComercialInFlight = new Map();
+      }
+      if (this._bootstrapComercialInFlight.has(inflightKey)) {
+        const sharedPayload = await this._bootstrapComercialInFlight.get(inflightKey);
+        return res.json(sharedPayload);
+      }
 
-      return res.json({
-        success: true,
-        jornada,
-        clientes,
-        visitas,
-        seguimientos,
-        rutas,
-        actividades,
-        clasificaciones,
-        movimientos,
-        movimientoActivo,
-        panelGerencial,
-        resumenPeriodo,
-        ventas
-      });
+      const workPromise = (async () => {
+        // Ejecutar en 3 lotes controlados de 4 para no saturar el pool de Prisma ni bloquear acciones interactivas (DELETE/PUT/POST)
+        const [jornada, movimientoActivo, clasificaciones, actividades] = await Promise.all([
+          this.invokeInternal(this.getJornadaActiva, req, {}),
+          this.invokeInternal(this.getMovimientoActivo, req, {}),
+          this.invokeInternal(this.getClasificaciones, req, {}),
+          this.invokeInternal(this.getActividades, req, uidQuery)
+        ]);
+
+        const [clientes, visitas, seguimientos, rutas] = await Promise.all([
+          this.invokeInternal(this.getClientesExternos, req, uidQuery),
+          this.invokeInternal(this.getAgenda, req, { fecha: fechaVisitas, ...uidQuery }),
+          this.invokeInternal(this.getSeguimientos, req, uidQuery),
+          this.invokeInternal(this.getRutasAsignadas, req, uidQuery)
+        ]);
+
+        const [movimientos, panelGerencial, resumenPeriodo, ventas] = await Promise.all([
+          this.invokeInternal(this.getMovimientosDia, req, { fecha: fechaRuta, ...uidQuery }),
+          this.invokeInternal(this.getPanelGerencialMovimientos, req, { fecha: fechaRuta }),
+          this.invokeInternal(this.getResumenPeriodoComercial, req, { periodo, ...uidQuery }),
+          this.invokeInternal(this.getVentasExternas, req, uidQuery)
+        ]);
+
+        return {
+          success: true,
+          jornada,
+          clientes,
+          visitas,
+          seguimientos,
+          rutas,
+          actividades,
+          clasificaciones,
+          movimientos,
+          movimientoActivo,
+          panelGerencial,
+          resumenPeriodo,
+          ventas
+        };
+      })();
+
+      this._bootstrapComercialInFlight.set(inflightKey, workPromise);
+      try {
+        const payload = await workPromise;
+        return res.json(payload);
+      } finally {
+        this._bootstrapComercialInFlight.delete(inflightKey);
+      }
     } catch (err) {
       console.error('[getBootstrapComercial Error]:', err);
       return res.status(500).json({ error: err.message || 'Error en bootstrap comercial.' });
