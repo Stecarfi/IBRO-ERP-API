@@ -1124,13 +1124,16 @@ class CampoController {
       });
 
       const comercialesIds = comerciales.map(c => c.id);
-      const ultimosPings = await prisma.rastreoUbicacion.findMany({
-        where: {
-          usuarioId: { in: comercialesIds },
-          timestamp: { gte: startOfDay }
-        },
-        orderBy: { timestamp: 'desc' }
-      });
+      const ultimosPings = comercialesIds.length > 0
+        ? await prisma.rastreoUbicacion.findMany({
+            where: {
+              usuarioId: { in: comercialesIds },
+              timestamp: { gte: startOfDay }
+            },
+            orderBy: { timestamp: 'desc' },
+            take: 150
+          })
+        : [];
       const pingMap = new Map();
       ultimosPings.forEach(p => {
         const uId = String(p.usuarioId);
@@ -2814,15 +2817,15 @@ class CampoController {
         visitasEnCursoPorUsuario.set(String(v.usuarioId), v);
       });
 
-      // 4. Último ping GPS de hoy por comercial (distinct evita escanear miles de puntos)
+      // 4. Último ping GPS de hoy por comercial (evitar Prisma distinct en memoria; limitar a los más recientes)
       const ultimosPingsHoy = comercialesIds.length > 0
         ? await prisma.rastreoUbicacion.findMany({
             where: {
               usuarioId: { in: comercialesIds },
               timestamp: { gte: startOfDay }
             },
-            distinct: ['usuarioId'],
-            orderBy: { timestamp: 'desc' }
+            orderBy: { timestamp: 'desc' },
+            take: 150
           })
         : [];
       const pingPorUsuario = new Map();
@@ -3687,7 +3690,7 @@ class CampoController {
         });
       }
 
-      // 1. Jornadas en el período y Jornadas de HOY para estado en vivo
+      // 1. Jornadas en el período y Jornadas de HOY para estado en vivo (con topes seguros de memoria)
       const [jornadas, jornadasHoy, pausasPeriodo, pingsHoy] = await Promise.all([
         prisma.jornadaLaboral.findMany({
           where: {
@@ -3695,10 +3698,11 @@ class CampoController {
             ...(modoPeriodo !== 'todos' ? { horaInicio: { gte: inicio, lte: fin } } : {})
           },
           include: {
-            usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true, foto: true } },
+            usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true } },
             pausas: { orderBy: { horaInicio: 'desc' } }
           },
-          orderBy: { horaInicio: 'desc' }
+          orderBy: { horaInicio: 'desc' },
+          take: 200
         }),
         prisma.jornadaLaboral.findMany({
           where: {
@@ -3708,7 +3712,8 @@ class CampoController {
           include: {
             pausas: { orderBy: { horaInicio: 'desc' } }
           },
-          orderBy: { horaInicio: 'desc' }
+          orderBy: { horaInicio: 'desc' },
+          take: 100
         }),
         prisma.pausaJornada.findMany({
           where: {
@@ -3718,11 +3723,12 @@ class CampoController {
           include: {
             jornada: {
               include: {
-                usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true, foto: true } }
+                usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true } }
               }
             }
           },
-          orderBy: { horaInicio: 'desc' }
+          orderBy: { horaInicio: 'desc' },
+          take: 200
         }).catch(() => []),
         prisma.rastreoUbicacion.findMany({
           where: {
@@ -3730,25 +3736,27 @@ class CampoController {
             timestamp: { gte: startOfToday, lte: endOfToday }
           },
           orderBy: { timestamp: 'desc' },
-          take: 300
+          take: 200
         }).catch(() => [])
       ]);
 
-      // 2. Visitas reales ejecutadas (con checkInHora real) en el período
-      const visitasRaw = await prisma.visitaCampo.findMany({
+      // 2. Visitas reales ejecutadas (con checkInHora real) en el período (tope seguro para evitar OOM en Render)
+      const visitasRawDesc = await prisma.visitaCampo.findMany({
         where: {
           ...userWhere,
           checkInHora: modoPeriodo !== 'todos' ? { gte: inicio, lte: fin } : { not: null }
         },
         include: {
-          usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true, foto: true, telefono: true } },
+          usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true, telefono: true } },
           cliente: { select: { id: true, nom: true, direccion: true, tel: true, ciudad: true } },
           clienteExterno: { select: { id: true, nombre: true, direccion: true, telefono: true, ciudad: true, contacto: true } },
           prospecto: { select: { id: true, nombreComercial: true, razonSocial: true, ciudad: true, contactoTelefono: true } },
           evidenciasRelacionadas: { select: { id: true, url: true, tipo: true, observaciones: true } }
         },
-        orderBy: { checkInHora: 'asc' }
+        orderBy: { checkInHora: 'desc' },
+        take: 300
       });
+      const visitasRaw = [...visitasRawDesc].reverse();
 
       // Procesar visitas cronológicamente por asesor y día para calcular traslados y distancia real
       const ultimoCheckOutPorGrupo = {};
@@ -3894,7 +3902,8 @@ class CampoController {
             clienteExterno: { select: { id: true, nombre: true } },
             comercial: { select: { id: true, nombre: true, apellido: true } }
           },
-          orderBy: { fecha: 'desc' }
+          orderBy: { fecha: 'desc' },
+          take: 200
         }),
         prisma.cotizacion.findMany({
           where: {
@@ -3905,7 +3914,8 @@ class CampoController {
             cliente: { select: { id: true, nom: true } },
             vendedor: { select: { id: true, nombre: true, apellido: true } }
           },
-          orderBy: { fecha: 'desc' }
+          orderBy: { fecha: 'desc' },
+          take: 200
         }).catch(() => [])
       ]);
 
@@ -3944,7 +3954,8 @@ class CampoController {
             clienteExterno: { select: { id: true, nombre: true } },
             comercial: { select: { id: true, nombre: true, apellido: true } }
           },
-          orderBy: { fecha: 'desc' }
+          orderBy: { fecha: 'desc' },
+          take: 200
         }),
         prisma.venta.findMany({
           where: {
@@ -3955,7 +3966,8 @@ class CampoController {
             cliente: { select: { id: true, nom: true } },
             vendedor: { select: { id: true, nombre: true, apellido: true } }
           },
-          orderBy: { fecha: 'desc' }
+          orderBy: { fecha: 'desc' },
+          take: 200
         }).catch(() => [])
       ]);
 
@@ -3984,17 +3996,17 @@ class CampoController {
       const totalVentas = ventas.length;
       const montoVendido = ventas.reduce((acc, v) => acc + (parseFloat(v.valorVendido) || 0), 0);
 
-      // 6. Tareas y Rutas Asignadas (con comentarios para trazabilidad minuto a minuto)
+      // 6. Tareas y Rutas Asignadas (EXCLUIR informes INF-* que guardan HTML multi-MB en descripcion)
       const actividades = await prisma.actividadCampo.findMany({
         where: {
           ...userWhere,
+          NOT: { codigo: { startsWith: 'INF-' } },
           ...(modoPeriodo !== 'todos' ? { fechaProgramada: { gte: inicio, lte: fin } } : {})
         },
         select: {
           id: true,
           codigo: true,
           titulo: true,
-          descripcion: true,
           estado: true,
           prioridad: true,
           fechaProgramada: true,
@@ -4006,7 +4018,8 @@ class CampoController {
           createdAt: true,
           usuario: { select: { id: true, nombre: true, apellido: true, cargo: true } }
         },
-        orderBy: { fechaProgramada: 'desc' }
+        orderBy: { fechaProgramada: 'desc' },
+        take: 250
       });
       const totalTareas = actividades.length;
       const tareasCumplidas = actividades.filter(a => a.estado === 'Completada' || a.estado === 'Finalizada' || a.estado === 'Aprobada').length;
@@ -5090,7 +5103,7 @@ class CampoController {
           checkOutHora: null
         },
         include: {
-          cliente: true,
+          cliente: { select: { id: true, nom: true, direccion: true, tel: true, ciudad: true } },
           clienteExterno: true
         },
         orderBy: { checkInHora: 'desc' }
@@ -5205,22 +5218,24 @@ class CampoController {
         fechaStr = 'TODOS';
       }
 
-      // 3. Consultar visitas de base de datos ordenadas cronológicamente
-      const todasVisitas = await prisma.visitaCampo.findMany({
+      // 3. Consultar visitas de base de datos ordenadas cronológicamente (select liviano sin adjuntos/firmas de Cliente)
+      const todasVisitasDesc = await prisma.visitaCampo.findMany({
         where: whereVisitas,
         include: {
           usuario: {
-            select: { id: true, nombre: true, apellido: true, user: true, cargo: true, foto: true }
+            select: { id: true, nombre: true, apellido: true, user: true, cargo: true }
           },
-          cliente: true,
-          clienteExterno: true,
-          prospecto: true
+          cliente: { select: { id: true, nom: true, direccion: true, tel: true, ciudad: true } },
+          clienteExterno: { select: { id: true, nombre: true, direccion: true, telefono: true, contacto: true } },
+          prospecto: { select: { id: true, nombreComercial: true, direccion: true } }
         },
         orderBy: [
-          { checkInHora: 'asc' },
-          { createdAt: 'asc' }
-        ]
+          { checkInHora: 'desc' },
+          { createdAt: 'desc' }
+        ],
+        take: 300
       });
+      const todasVisitas = [...todasVisitasDesc].reverse();
 
       // 4. Consultar jornadas activas / recientes de estos usuarios
       const ahora = new Date();
@@ -5235,7 +5250,8 @@ class CampoController {
             { horaInicio: { gte: startOfToday } }
           ]
         },
-        orderBy: { horaInicio: 'desc' }
+        orderBy: { horaInicio: 'desc' },
+        take: 100
       });
 
       const jornadaPorUsuario = new Map();
@@ -5372,7 +5388,7 @@ class CampoController {
           }
 
           const lugarNombre = item.resultadoResumen || item.clienteExterno?.nombre || item.cliente?.nom || item.prospecto?.nombreComercial || 'Punto de Ruta';
-          let direccionLugar = item.clienteExterno?.direccion || item.cliente?.dir || item.prospecto?.direccion || '';
+          let direccionLugar = item.clienteExterno?.direccion || item.cliente?.direccion || item.cliente?.dir || item.prospecto?.direccion || '';
           if (!direccionLugar && item.observaciones && item.observaciones.includes('(') && item.observaciones.includes(')')) {
             const match = item.observaciones.match(/\((.*?)\)/);
             if (match && match[1]) direccionLugar = match[1];
@@ -5655,21 +5671,21 @@ class CampoController {
         where.usuarioId = targetUserId;
       }
 
-      // 2. Obtener las visitas REALES ejecutadas (con tope seguro de memoria cuando periodo=todos para evitar OOM/502 en Render)
+      // 2. Obtener las visitas REALES ejecutadas (select liviano sin adjuntos/firmas de Cliente y tope seguro de RAM)
       const rawItems = await prisma.visitaCampo.findMany({
         where,
         include: {
           usuario: {
-            select: { id: true, nombre: true, apellido: true, user: true, cargo: true, foto: true, telefono: true, isOnline: true }
+            select: { id: true, nombre: true, apellido: true, user: true, cargo: true, telefono: true, isOnline: true }
           },
-          cliente: true,
-          clienteExterno: true,
-          prospecto: true
+          cliente: { select: { id: true, nom: true, direccion: true, tel: true, ciudad: true } },
+          clienteExterno: { select: { id: true, nombre: true, direccion: true, telefono: true, contacto: true } },
+          prospecto: { select: { id: true, nombreComercial: true, direccion: true } }
         },
         orderBy: modoPeriodo === 'todos'
           ? [{ checkInHora: 'desc' }, { createdAt: 'desc' }]
           : [{ checkInHora: 'asc' }, { createdAt: 'asc' }],
-        ...(modoPeriodo === 'todos' ? { take: 1000 } : {})
+        take: 300
       });
       const items = modoPeriodo === 'todos' ? rawItems.reverse() : rawItems;
 
@@ -5700,18 +5716,18 @@ class CampoController {
             ...(modoPeriodo !== 'todos' && where.checkInHora ? { horaInicio: where.checkInHora } : {})
           },
           include: {
-            usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true, foto: true } },
+            usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true } },
             pausas: { orderBy: { horaInicio: 'desc' } }
           },
           orderBy: { horaInicio: 'desc' },
-          take: 200
+          take: 150
         }),
         prisma.rastreoUbicacion.findMany({
           where: {
             usuarioId: { in: usuariosCampoIds }
           },
           orderBy: { timestamp: 'desc' },
-          take: 150
+          take: 120
         }),
         prisma.rastreoUbicacion.findMany({
           where: {
@@ -5719,11 +5735,12 @@ class CampoController {
             timestamp: { gte: startOfToday, lte: endOfToday }
           },
           orderBy: { timestamp: 'asc' },
-          take: 500
+          take: 300
         }),
         prisma.actividadCampo.findMany({
           where: {
             ...(targetUserId ? { usuarioId: targetUserId } : { usuarioId: { in: usuariosCampoIds } }),
+            NOT: { codigo: { startsWith: 'INF-' } },
             OR: [
               { codigo: { startsWith: 'RUT-' } },
               { titulo: { contains: 'Ruta', mode: 'insensitive' } }
@@ -5747,9 +5764,23 @@ class CampoController {
               { observaciones: { contains: '[Ruta RUT-' } }
             ]
           },
-          orderBy: { createdAt: 'asc' },
-          take: 500
-        }).catch(() => []),
+          select: {
+            id: true,
+            codigo: true,
+            usuarioId: true,
+            tipoVisita: true,
+            estado: true,
+            fechaProgramada: true,
+            checkInHora: true,
+            checkOutHora: true,
+            duracionMin: true,
+            resultadoResumen: true,
+            observaciones: true,
+            createdAt: true
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 250
+        }).then(rows => rows.reverse()).catch(() => []),
         prisma.pausaJornada.findMany({
           where: {
             ...(modoPeriodo !== 'todos' && where.checkInHora ? { horaInicio: where.checkInHora } : {}),
@@ -5760,7 +5791,7 @@ class CampoController {
           include: {
             jornada: {
               include: {
-                usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true, foto: true } }
+                usuario: { select: { id: true, nombre: true, apellido: true, user: true, cargo: true } }
               }
             }
           },
@@ -5774,9 +5805,21 @@ class CampoController {
                 ...(targetUserId ? { usuarioId: targetUserId } : { usuarioId: { in: usuariosCampoIds } }),
                 checkInHora: { not: null }
               },
-              orderBy: { checkInHora: 'asc' },
-              take: 500
-            }).catch(() => []),
+              select: {
+                id: true,
+                codigo: true,
+                usuarioId: true,
+                estado: true,
+                checkInHora: true,
+                checkOutHora: true,
+                duracionMin: true,
+                resultadoResumen: true,
+                observaciones: true,
+                createdAt: true
+              },
+              orderBy: { checkInHora: 'desc' },
+              take: 250
+            }).then(rows => rows.reverse()).catch(() => []),
         prisma.ventaExternaCampo.findMany({
           where: {
             ...(targetUserId ? { comercialId: targetUserId } : { comercialId: { in: usuariosCampoIds } })
@@ -6742,7 +6785,16 @@ class CampoController {
       try {
         const responsePayload = payloadPromise ? await payloadPromise : await computePayload();
         if (useCoalescing) {
-          _movimientosDiaCache.set(cacheKey, { ts: Date.now(), payload: responsePayload });
+          const nowCacheMs = Date.now();
+          for (const [k, v] of _movimientosDiaCache.entries()) {
+            if ((nowCacheMs - v.ts) >= MOVIMIENTOS_DIA_CACHE_TTL_MS) {
+              _movimientosDiaCache.delete(k);
+            }
+          }
+          if (_movimientosDiaCache.size >= 6) {
+            _movimientosDiaCache.clear();
+          }
+          _movimientosDiaCache.set(cacheKey, { ts: nowCacheMs, payload: responsePayload });
         }
         return res.json(responsePayload);
       } finally {
@@ -8326,7 +8378,7 @@ class CampoController {
       }
 
       const workPromise = (async () => {
-        // Ejecutar en 3 lotes controlados de 4 para no saturar el pool de Prisma ni bloquear acciones interactivas (DELETE/PUT/POST)
+        // Ejecutar en lotes escalonados para evitar picos simultáneos de RAM y conexiones en PostgreSQL/Render
         const [jornada, movimientoActivo, clasificaciones, actividades] = await Promise.all([
           this.invokeInternal(this.getJornadaActiva, req, {}),
           this.invokeInternal(this.getMovimientoActivo, req, {}),
@@ -8341,11 +8393,14 @@ class CampoController {
           this.invokeInternal(this.getRutasAsignadas, req, uidQuery)
         ]);
 
-        const [movimientos, panelGerencial, resumenPeriodo, ventas] = await Promise.all([
+        const [movimientos, ventas] = await Promise.all([
           this.invokeInternal(this.getMovimientosDia, req, { fecha: fechaRuta, ...uidQuery }),
-          this.invokeInternal(this.getPanelGerencialMovimientos, req, { fecha: fechaRuta }),
-          this.invokeInternal(this.getResumenPeriodoComercial, req, { periodo, ...uidQuery }),
           this.invokeInternal(this.getVentasExternas, req, uidQuery)
+        ]);
+
+        const [panelGerencial, resumenPeriodo] = await Promise.all([
+          this.invokeInternal(this.getPanelGerencialMovimientos, req, { fecha: fechaRuta }),
+          this.invokeInternal(this.getResumenPeriodoComercial, req, { periodo, ...uidQuery })
         ]);
 
         return {

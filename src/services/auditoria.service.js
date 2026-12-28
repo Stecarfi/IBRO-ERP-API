@@ -289,9 +289,11 @@ class AuditoriaService {
       console.warn('[AuditoriaService] Error actualizando AuditoriaSesion:', sessionErr.message);
     }
 
-    // Invalidar caché de lectura para que cualquier cambio de presencia se refleje al instante
-    this._sesionesCache = null;
-    this._sesionesCacheTs = 0;
+    // Invalidar caché de lectura solo en cambios de estado de sesión relevantes (no en cada heartbeat)
+    if (['LOGIN', 'LOGOUT', 'BEFORE_UNLOAD', 'UNEXPECTED_CLOSE', 'SESION_CONECTADA'].includes(actionUpper)) {
+      this._sesionesCache = null;
+      this._sesionesCacheTs = 0;
+    }
 
     return {
       success: true,
@@ -341,7 +343,7 @@ class AuditoriaService {
    */
   async obtenerSesionesActivas(fechaReferencia = new Date()) {
     const nowMs = Date.now();
-    if (this._sesionesCache && (nowMs - this._sesionesCacheTs) < 2500) {
+    if (this._sesionesCache && (nowMs - this._sesionesCacheTs) < 12000) {
       return this._sesionesCache;
     }
     if (this._sesionesInFlight) {
@@ -368,20 +370,31 @@ class AuditoriaService {
     const { startOfDay, endOfDay } = getColombiaDayBounds(now);
     const tresDiasMs = 3 * 24 * 3600 * 1000;
 
-    // Obtener todos los colaboradores habilitados en el sistema (excluyendo usuario técnico de pruebas 'admin')
+    // Obtener todos los colaboradores habilitados en el sistema (select liviano sin firma/pass/refreshToken)
     const allUsers = await prisma.user.findMany({
       where: {
         isLocked: false,
         user: { notIn: ['admin', 'ADMIN'] },
         id: { not: '1' }
       },
-      include: { role: { select: { id: true, name: true } } },
+      select: {
+        id: true,
+        user: true,
+        nombre: true,
+        apellido: true,
+        cargo: true,
+        correo: true,
+        foto: true,
+        isOnline: true,
+        lastLogin: true,
+        role: { select: { id: true, name: true } }
+      },
       orderBy: { nombre: 'asc' }
     });
 
     const userIds = allUsers.map(u => u.id);
 
-    // Consultas en lote (1 sola ronda a BD en lugar de N*5 consultas secuenciales)
+    // Consultas en lote (groupBy en SQL evita escanear toda la tabla Auditoria en memoria con Prisma distinct)
     const [
       allAuditsToday,
       allSessionsToday,
@@ -394,7 +407,22 @@ class AuditoriaService {
           userId: { in: userIds },
           fecha: { gte: startOfDay, lte: endOfDay }
         },
-        orderBy: { fecha: 'asc' }
+        select: {
+          id: true,
+          userId: true,
+          fecha: true,
+          action: true,
+          modulo: true,
+          recordDetails: true,
+          ip: true,
+          navegador: true,
+          so: true,
+          dispositivo: true,
+          tabStatus: true,
+          hash: true
+        },
+        orderBy: { fecha: 'asc' },
+        take: 2500
       }),
       prisma.auditoriaSesion?.findMany
         ? prisma.auditoriaSesion.findMany({
@@ -402,7 +430,8 @@ class AuditoriaService {
               userId: { in: userIds },
               fechaInicio: { gte: startOfDay, lte: endOfDay }
             },
-            orderBy: { fechaInicio: 'desc' }
+            orderBy: { fechaInicio: 'desc' },
+            take: 300
           })
         : Promise.resolve([]),
       prisma.jornadaLaboral.findMany({
@@ -410,7 +439,15 @@ class AuditoriaService {
           usuarioId: { in: userIds },
           horaInicio: { gte: startOfDay, lte: endOfDay }
         },
-        orderBy: { horaInicio: 'desc' }
+        select: {
+          id: true,
+          usuarioId: true,
+          horaInicio: true,
+          horaFin: true,
+          estado: true
+        },
+        orderBy: { horaInicio: 'desc' },
+        take: 200
       }),
       prisma.visitaCampo.groupBy({
         by: ['usuarioId'],
@@ -420,11 +457,10 @@ class AuditoriaService {
         },
         _count: { _all: true }
       }),
-      prisma.auditoria.findMany({
+      prisma.auditoria.groupBy({
+        by: ['userId'],
         where: { userId: { in: userIds } },
-        distinct: ['userId'],
-        orderBy: { fecha: 'desc' },
-        select: { userId: true, fecha: true }
+        _max: { fecha: true }
       })
     ]);
 
@@ -454,7 +490,9 @@ class AuditoriaService {
 
     const historicAuditByUser = new Map();
     for (const ha of lastHistoricAudits) {
-      historicAuditByUser.set(String(ha.userId), ha);
+      if (ha._max?.fecha) {
+        historicAuditByUser.set(String(ha.userId), { userId: ha.userId, fecha: ha._max.fecha });
+      }
     }
 
     const onlineUsers = [];

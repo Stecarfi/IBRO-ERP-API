@@ -309,7 +309,11 @@ class TrackingService {
             visitas: {
               where: { estado: 'En Curso' },
               take: 1,
-              include: { cliente: true, prospecto: true, clienteExterno: true }
+              include: {
+                cliente: { select: { id: true, nom: true, direccion: true } },
+                prospecto: { select: { id: true, nombreComercial: true } },
+                clienteExterno: { select: { id: true, nombre: true } }
+              }
             },
             ubicaciones: {
               orderBy: { timestamp: 'desc' },
