@@ -1425,3 +1425,18 @@ model ClasificacionClienteCampo {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
+
+// 40. Suscripciones Web Push Persistentes (evita pérdida en disco efímero de Render)
+model PushSubscription {
+  id           String   @id @default(uuid())
+  userId       String
+  username     String
+  endpoint     String   @unique
+  subscription Json
+  userAgent    String?  @default("mobile-browser")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([userId])
+  @@index([username])
+}

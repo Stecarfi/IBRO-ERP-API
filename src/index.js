@@ -5,7 +5,12 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 process.on('uncaughtException', (err) => {
-  console.error('[Process] Uncaught Exception (handled gracefully):', err?.message || err);
+  console.error('[Process] Uncaught Exception (fatal):', err?.stack || err?.message || err);
+  if (require.main === module && process.env.NODE_ENV === 'production') {
+    // Evitar que Node continúe en estado corrupto tras una excepción fatal; Render reinicia el contenedor automáticamente.
+    process.exitCode = 1;
+    setTimeout(() => process.exit(1), 2000).unref();
+  }
 });
 
 const prisma = require('./prisma');
@@ -1092,19 +1097,19 @@ app.get('/api/push/public-key', (req, res) => {
   res.json({ publicKey: pushNotificationService.getPublicKey() });
 });
 
-app.post('/api/push/subscribe', authenticateToken, (req, res) => {
+app.post('/api/push/subscribe', authenticateToken, async (req, res) => {
   const { subscription, userAgent } = req.body;
   if (!subscription || !subscription.endpoint) {
     return res.status(400).json({ error: 'Suscripción inválida o incompleta' });
   }
   // La suscripción se vincula SIEMPRE al usuario autenticado (no al que diga el body)
-  const ok = pushNotificationService.saveSubscription(req.user.id, req.user.user, subscription, userAgent);
+  const ok = await pushNotificationService.saveSubscription(req.user.id, req.user.user, subscription, userAgent);
   res.json({ success: ok, message: 'Suscripción push registrada correctamente' });
 });
 
-app.post('/api/push/unsubscribe', authenticateToken, (req, res) => {
+app.post('/api/push/unsubscribe', authenticateToken, async (req, res) => {
   const { endpoint } = req.body;
-  pushNotificationService.removeSubscription(endpoint);
+  await pushNotificationService.removeSubscription(endpoint);
   res.json({ success: true, message: 'Suscripción push eliminada' });
 });
 
@@ -1242,17 +1247,21 @@ app.post('/api/push/mark-read', authenticateToken, async (req, res) => {
   }
 });
 
-// GET /api/emergency-unlock/:user - Desbloqueo de cuenta (Fase 0: SOLO administradores autenticados)
-app.get('/api/emergency-unlock/:user', authenticateToken, requireAdmin, async (req, res) => {
+// POST /api/emergency-unlock/:user - Desbloqueo de cuenta (Fase 0: SOLO administradores autenticados, método POST para evitar mutaciones por GET)
+app.post('/api/emergency-unlock/:user', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const { user } = req.params;
-    await prisma.user.updateMany({
+    const result = await prisma.user.updateMany({
       where: { user: { equals: user, mode: 'insensitive' } },
       data: { isLocked: false, failedLoginAttempts: 0 }
     });
-    res.send(`<h1>Cuenta de ${escapeHtml(user)} desbloqueada con éxito!</h1><p>Ya puede intentar iniciar sesión de nuevo.</p>`);
+    res.json({
+      success: true,
+      updated: result.count,
+      message: `Cuenta de ${escapeHtml(user)} desbloqueada con éxito.`
+    });
   } catch (error) {
-    res.status(500).send('Error al desbloquear la cuenta.');
+    res.status(500).json({ error: 'Error al desbloquear la cuenta.' });
   }
 });
 
