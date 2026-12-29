@@ -1751,6 +1751,7 @@ class CampoController {
         fechaRuta,
         prioridad = 'Alta',
         clientesIds = [],
+        cantidadParadas: reqCantidadParadas,
         puntosParada = '',
         notas = '',
         instrucciones = ''
@@ -1772,29 +1773,44 @@ class CampoController {
         codigoRuta = `RUT-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`;
       }
 
+      const nombreRutaLimpio = String(nombreRuta || (zona ? `Zona ${zona}` : 'Ruta Comercial')).trim();
       const puntosStr = puntosParada ? String(puntosParada).trim() : '';
+      const instruccionesStr = String(instrucciones || notas || '').trim();
       const esNumeroMetaParadas = /^\d+$/.test(puntosStr);
       const listaParadasReales = (!esNumeroMetaParadas && puntosStr)
-        ? puntosStr.split(',').map(s => s.trim()).filter(s => s && !/^\d+$/.test(s))
+        ? puntosStr.split(/[\n,]+/).map(s => s.trim()).filter(s => s && !/^\d+$/.test(s))
         : [];
-      const paradasCount = Array.isArray(clientesIds) && clientesIds.length > 0
-        ? clientesIds.length
-        : (esNumeroMetaParadas ? Math.max(1, parseInt(puntosStr, 10)) : (listaParadasReales.length > 0 ? listaParadasReales.length : 1));
-      const detalleTexto = instrucciones || notas || (puntosStr ? (esNumeroMetaParadas ? `Meta de paradas: ${paradasCount}` : `Paradas: ${puntosStr}`) : '') || `Ruta asignada en zona ${zona || 'Comercial'}.`;
+      const cantidadParadasNum = reqCantidadParadas !== undefined && reqCantidadParadas !== null && reqCantidadParadas !== ''
+        ? Math.max(1, parseInt(reqCantidadParadas, 10) || 1)
+        : null;
+      const paradasCount = cantidadParadasNum
+        || (Array.isArray(clientesIds) && clientesIds.length > 0
+          ? clientesIds.length
+          : (esNumeroMetaParadas ? Math.max(1, parseInt(puntosStr, 10)) : (listaParadasReales.length > 0 ? listaParadasReales.length : 1)));
+      const detalleTexto = instruccionesStr || `Ruta asignada: ${nombreRutaLimpio}.`;
 
-      // 1. Crear actividad matriz de la ruta
+      // 1. Crear actividad matriz de la ruta (conservando exactamente los campos del formulario en META_RUTA_FORMULARIO)
       const actividadRuta = await prisma.actividadCampo.create({
         data: {
           codigo: codigoRuta,
           usuarioId,
           asignadoPorId: req.user.id,
-          titulo: `Ruta: ${nombreRuta || (zona ? `Zona ${zona}` : 'Ruta Comercial')}`,
-          descripcion: `Instrucciones del Delegado: ${detalleTexto}\nParadas asignadas: ${paradasCount}.`,
+          titulo: nombreRutaLimpio.startsWith('Ruta:') ? nombreRutaLimpio : `Ruta: ${nombreRutaLimpio}`,
+          descripcion: `Actividad / Instrucciones: ${detalleTexto}\nCantidad de paradas: ${paradasCount}${puntosStr && !esNumeroMetaParadas ? `\nParadas e itinerario:\n${puntosStr}` : ''}`,
           prioridad,
           fechaProgramada: fechaObj,
           estado: 'Pendiente',
           evidencias: Array.isArray(req.body.evidencias || req.body.adjuntos) ? (req.body.evidencias || req.body.adjuntos) : [],
           comentarios: [
+            {
+              tipoRegistro: 'META_RUTA_FORMULARIO',
+              nombreRuta: nombreRutaLimpio,
+              cantidadParadas: paradasCount,
+              puntosParada: esNumeroMetaParadas ? '' : puntosStr,
+              instrucciones: instruccionesStr,
+              zona: zona || 'Comercial',
+              fechaRuta: String(fechaFinal).split('T')[0]
+            },
             {
               fecha: new Date(),
               usuario: (`${req.user?.nombre || ''} ${req.user?.apellido || ''}`.trim()) || req.user?.username || req.user?.email || 'Delegado de Gerencia',
@@ -1805,10 +1821,12 @@ class CampoController {
           ]
         },
         include: {
-          usuario: { select: { id: true, nombre: true, apellido: true, cargo: true } },
+          usuario: { select: { id: true, nombre: true, apellido: true, cargo: true, telefono: true } },
           asignadoPor: { select: { id: true, nombre: true, apellido: true } }
         }
       });
+      if (this._bootstrapComercialCache) this._bootstrapComercialCache.clear();
+      if (this._bootstrapGerencialCache) this._bootstrapGerencialCache.clear();
 
       // 2. Programar las paradas asociadas a la ruta en VisitaCampo (solo si son nombres reales de lugares/clientes, nunca números sueltos)
       const visitasCreadas = [];
@@ -2006,12 +2024,29 @@ class CampoController {
         });
         const paradasRuta = Array.from(paradasMap.values());
 
-        let metaParadas = 0;
+        const comentariosArr = Array.isArray(r.comentarios) ? r.comentarios : [];
+        const metaRutaForm = comentariosArr.find(c => c && c.tipoRegistro === 'META_RUTA_FORMULARIO') || null;
+
+        let metaParadas = metaRutaForm?.cantidadParadas ? Math.max(1, parseInt(metaRutaForm.cantidadParadas, 10) || 1) : 0;
         const descStr = String(r.descripcion || '');
-        const matchParadas = descStr.match(/Paradas:\s*(\d+)/i) || descStr.match(/Meta de paradas:\s*(\d+)/i) || descStr.match(/Paradas asignadas:\s*(\d+)/i);
-        if (matchParadas && matchParadas[1]) {
-          metaParadas = Math.max(0, parseInt(matchParadas[1], 10));
+        if (!metaParadas) {
+          const matchParadas = descStr.match(/Cantidad de paradas:\s*(\d+)/i) || descStr.match(/Paradas:\s*(\d+)/i) || descStr.match(/Meta de paradas:\s*(\d+)/i) || descStr.match(/Paradas asignadas:\s*(\d+)/i);
+          if (matchParadas && matchParadas[1]) {
+            metaParadas = Math.max(0, parseInt(matchParadas[1], 10));
+          }
         }
+
+        const nombreRutaLimpio = (metaRutaForm?.nombreRuta || String(r.titulo || '').replace(/^Ruta:\s*/i, '') || 'Ruta Comercial').trim();
+        const puntosParadaForm = metaRutaForm?.puntosParada != null
+          ? String(metaRutaForm.puntosParada).trim()
+          : '';
+        const instruccionesForm = metaRutaForm?.instrucciones != null
+          ? String(metaRutaForm.instrucciones).trim()
+          : descStr
+              .replace(/^Actividad\s*\/\s*Instrucciones:\s*/i, '')
+              .replace(/^Instrucciones del Delegado:\s*/i, '')
+              .replace(/\n?(Cantidad de paradas|Paradas asignadas):[\s\S]*$/i, '')
+              .trim();
 
         const paradasCompletadasRuta = paradasRuta.filter(p => p.estado === 'Realizada' || p.checkOutHora != null).length;
         const paradasEnCursoRuta = paradasRuta.filter(p => p.estado === 'En Curso' || (p.checkInHora != null && p.checkOutHora == null)).length;
@@ -2022,7 +2057,6 @@ class CampoController {
 
         // Extraer observaciones del asesor y comentarios del Delegado
         const obsEnriquecidas = actividadesService.enriquecerObservacionesActividad(r);
-        const comentariosArr = Array.isArray(r.comentarios) ? r.comentarios : [];
         const comentarioCierreObj = [...comentariosArr].reverse().find(c =>
           c.accion === 'CIERRE_RUTA' ||
           c.accion === 'EJECUCION' ||
@@ -2048,9 +2082,17 @@ class CampoController {
           estadoOficial = 'En Curso';
         }
 
+        const comentariosVisibles = comentariosArr.filter(c => c && c.tipoRegistro !== 'META_RUTA_FORMULARIO');
+
         return {
           ...r,
           ...obsEnriquecidas,
+          comentarios: comentariosVisibles,
+          nombreRuta: nombreRutaLimpio,
+          cantidadParadas: metaParadas || totalParadasRuta,
+          puntosParada: puntosParadaForm,
+          instrucciones: instruccionesForm,
+          zona: metaRutaForm?.zona || r.zona || 'Comercial',
           estado: estadoOficial,
           estadoOriginal: r.estado,
           solicitudCambioEstado: r.estado === 'Finalizada' || r.estado === 'Completada',
@@ -2340,6 +2382,7 @@ class CampoController {
         descripcion,
         notas,
         instrucciones,
+        cantidadParadas,
         puntosParada,
         zona,
         comercialId,
@@ -2361,20 +2404,45 @@ class CampoController {
       }
 
       const updateData = {};
+      const comentariosPrev = Array.isArray(rutaExistente.comentarios) ? [...rutaExistente.comentarios] : [];
+      const metaPrevIdx = comentariosPrev.findIndex(c => c && c.tipoRegistro === 'META_RUTA_FORMULARIO');
+      const metaPrev = metaPrevIdx >= 0 ? comentariosPrev[metaPrevIdx] : {};
 
+      const nombreRutaFinal = String((titulo || nombreRuta || metaPrev.nombreRuta || rutaExistente.titulo || '').replace(/^Ruta:\s*/i, '')).trim();
       if (titulo || nombreRuta) {
-        const t = (titulo || nombreRuta).trim();
-        updateData.titulo = t.startsWith('Ruta:') ? t : `Ruta: ${t}`;
+        updateData.titulo = `Ruta: ${nombreRutaFinal}`;
       }
 
-      if (descripcion !== undefined || notas !== undefined || instrucciones !== undefined || puntosParada !== undefined) {
-        if (descripcion !== undefined && !notas && !puntosParada) {
+      const cantFinal = cantidadParadas !== undefined && cantidadParadas !== null && cantidadParadas !== ''
+        ? Math.max(1, parseInt(cantidadParadas, 10) || 1)
+        : (metaPrev.cantidadParadas || 1);
+      const puntosFinal = puntosParada !== undefined ? String(puntosParada || '').trim() : (metaPrev.puntosParada || '');
+      const instrFinal = (instrucciones !== undefined || notas !== undefined)
+        ? String(instrucciones !== undefined ? instrucciones : notas || '').trim()
+        : (metaPrev.instrucciones || '');
+
+      if (descripcion !== undefined || notas !== undefined || instrucciones !== undefined || puntosParada !== undefined || cantidadParadas !== undefined) {
+        if (descripcion !== undefined && notas === undefined && instrucciones === undefined && puntosParada === undefined && cantidadParadas === undefined) {
           updateData.descripcion = descripcion.trim();
         } else {
-          const detalle = (instrucciones || notas || (puntosParada ? `Paradas: ${puntosParada}` : '') || `Ruta asignada en zona ${zona || 'Comercial'}.`).trim();
-          const paradas = puntosParada || '1';
-          updateData.descripcion = `Instrucciones del Delegado: ${detalle}\nParadas asignadas: ${paradas}.`;
+          const detalle = instrFinal || `Ruta asignada: ${nombreRutaFinal}.`;
+          updateData.descripcion = `Actividad / Instrucciones: ${detalle}\nCantidad de paradas: ${cantFinal}${puntosFinal ? `\nParadas e itinerario:\n${puntosFinal}` : ''}`;
         }
+        const nuevoMeta = {
+          tipoRegistro: 'META_RUTA_FORMULARIO',
+          nombreRuta: nombreRutaFinal,
+          cantidadParadas: cantFinal,
+          puntosParada: puntosFinal,
+          instrucciones: instrFinal,
+          zona: zona || metaPrev.zona || 'Comercial',
+          fechaRuta: (fechaProgramada || fechaRuta) ? String(fechaProgramada || fechaRuta).split('T')[0] : (metaPrev.fechaRuta || '')
+        };
+        if (metaPrevIdx >= 0) {
+          comentariosPrev[metaPrevIdx] = nuevoMeta;
+        } else {
+          comentariosPrev.unshift(nuevoMeta);
+        }
+        updateData.comentarios = comentariosPrev;
       }
 
       const nuevoUsuarioId = usuarioId || comercialId;
@@ -2406,10 +2474,12 @@ class CampoController {
         where: { id },
         data: updateData,
         include: {
-          usuario: { select: { id: true, nombre: true, apellido: true, cargo: true } },
+          usuario: { select: { id: true, nombre: true, apellido: true, cargo: true, telefono: true } },
           asignadoPor: { select: { id: true, nombre: true, apellido: true } }
         }
       });
+      if (this._bootstrapComercialCache) this._bootstrapComercialCache.clear();
+      if (this._bootstrapGerencialCache) this._bootstrapGerencialCache.clear();
 
       await this.registrarAuditoria(req.user.id, 'CAMPO_RUTA_ACTUALIZADA', {
         id,
