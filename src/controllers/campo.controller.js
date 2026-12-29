@@ -907,6 +907,15 @@ class CampoController {
         delegadoNombre: `${req.user.nombre} ${req.user.apellido}`
       }, req);
 
+      if (this._bootstrapGerencialCache) this._bootstrapGerencialCache.clear();
+      if (this._bootstrapComercialCache) this._bootstrapComercialCache.clear();
+
+      const io = req.app?.get ? req.app.get('io') : null;
+      if (io) {
+        io.emit('CAMPO_NOVEDAD_UPDATE', { accion: 'CREAR', novedad, usuarioId, timestamp: Date.now() });
+        io.emit('db_update', { type: 'CAMPO_NOVEDAD_UPDATE', timestamp: Date.now() });
+      }
+
       res.status(201).json({ success: true, novedad });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -943,6 +952,16 @@ class CampoController {
       const { id } = req.params;
       const { estado, accionCorrectiva } = req.body;
       const actualizada = await evaluacionesCampoService.actualizarEstadoNovedad(id, estado, accionCorrectiva);
+
+      if (this._bootstrapGerencialCache) this._bootstrapGerencialCache.clear();
+      if (this._bootstrapComercialCache) this._bootstrapComercialCache.clear();
+
+      const io = req.app?.get ? req.app.get('io') : null;
+      if (io) {
+        io.emit('CAMPO_NOVEDAD_UPDATE', { accion: 'ESTADO', novedad: actualizada, usuarioId: actualizada?.usuarioId, timestamp: Date.now() });
+        io.emit('db_update', { type: 'CAMPO_NOVEDAD_UPDATE', timestamp: Date.now() });
+      }
+
       res.json({ success: true, novedad: actualizada });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -1101,7 +1120,9 @@ class CampoController {
           telefono: true,
           correo: true,
           meta_p: true,
+          ejec_p: true,
           meta_u: true,
+          ejec_u: true,
           esComercialCampo: true,
           esDelegadoGerencia: true,
           isOnline: true,
