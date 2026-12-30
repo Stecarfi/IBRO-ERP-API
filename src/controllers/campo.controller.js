@@ -907,6 +907,31 @@ class CampoController {
         delegadoNombre: `${req.user.nombre} ${req.user.apellido}`
       }, req);
 
+      // Generar notificación en la campana del asesor para que al hacer clic vaya directo a la acción
+      try {
+        const esPresupuesto = String(req.body?.metadata?.modulo || '').toUpperCase() === 'PRESUPUESTO';
+        const delegadoNom = `${req.user.nombre || ''} ${req.user.apellido || ''}`.trim() || req.user.user || 'Control Gerencial';
+        const nuevaNotif = await prisma.notificacion.create({
+          data: {
+            id: `NOTIF-NOV-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
+            paraId: String(usuarioId),
+            titulo: esPresupuesto
+              ? `Seguimiento de Presupuesto: ${req.body.titulo || 'Observación Gerencial'}`
+              : `Comunicado de Control Gerencial: ${req.body.titulo || 'Nueva Directriz'}`,
+            mensaje: String(req.body.descripcion || '').trim(),
+            de: delegadoNom,
+            tipo: esPresupuesto ? 'novedad_presupuesto' : 'novedad_delegado',
+            fecha: new Date(),
+            leida: false,
+            targetModule: 'comercial_campo'
+          }
+        });
+        const ioNotif = req.app?.get ? req.app.get('io') : null;
+        if (ioNotif) {
+          ioNotif.emit('notificacion:nueva', nuevaNotif);
+        }
+      } catch (eNotif) {}
+
       if (this._bootstrapGerencialCache) this._bootstrapGerencialCache.clear();
       if (this._bootstrapComercialCache) this._bootstrapComercialCache.clear();
 
